@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Strict allowlist: only DataStore prefs and WAL-safe atomic JSON checkpoint.
+         Raw SQLite database WAL files and restore_points/ are automatically excluded. -->
+    <include domain="file" path="datastore/" />
+    <include domain="file" path="autobackup/" />
+</full-backup-content>

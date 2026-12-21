@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.StudyCORTEXPro" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0F17</item>
+        <item name="android:statusBarColor">#0E1420</item>
+        <item name="android:navigationBarColor">#0E1420</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

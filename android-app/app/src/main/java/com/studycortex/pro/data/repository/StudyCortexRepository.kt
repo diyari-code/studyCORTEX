@@ -1,0 +1,805 @@
+package com.studycortex.pro.data.repository
+
+import androidx.room.withTransaction
+import com.studycortex.pro.data.backup.BackupJsonCodec
+import com.studycortex.pro.data.local.StudyCortexDatabase
+import com.studycortex.pro.data.local.entities.toDomain
+import com.studycortex.pro.data.local.entities.toEntity
+import com.studycortex.pro.data.preferences.AppPreferencesDataStore
+import com.studycortex.pro.domain.engine.ExamReadinessEngine
+import com.studycortex.pro.domain.engine.MasteryEngine
+import com.studycortex.pro.domain.engine.NormalizationEngine
+import com.studycortex.pro.domain.engine.RevisionEngine
+import com.studycortex.pro.domain.engine.SmartPlanEngine
+import com.studycortex.pro.domain.model.ActiveStudySessionState
+import com.studycortex.pro.domain.model.AppSettings
+import com.studycortex.pro.domain.model.AppStateSnapshot
+import com.studycortex.pro.domain.model.BacklogItem
+import com.studycortex.pro.domain.model.DoubtItem
+import com.studycortex.pro.domain.model.ExamItem
+import com.studycortex.pro.domain.model.GoalItem
+import com.studycortex.pro.domain.model.MistakeEntry
+import com.studycortex.pro.domain.model.PlannedSession
+import com.studycortex.pro.domain.model.ProblemLog
+import com.studycortex.pro.domain.model.ResetMode
+import com.studycortex.pro.domain.model.RevisionItem
+import com.studycortex.pro.domain.model.SkippedTodayState
+import com.studycortex.pro.domain.model.StudySession
+import com.studycortex.pro.domain.model.SyllabusTopic
+import com.studycortex.pro.domain.model.TestRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import java.time.LocalDate
+import kotlin.math.round
+
+class StudyCortexRepository(
+    private val database: StudyCortexDatabase,
+    private val prefs: AppPreferencesDataStore,
+    private val onDataMutated: () -> Unit = {}
+) {
+    private val dao = database.dao()
+
+    private val partA = combine(
+        dao.observeSessions(),
+        dao.observePlannedSessions(),
+        dao.observeSyllabus(),
+        dao.observeProblems(),
+        dao.observeRevisions()
+    ) { sessions, plans, syllabus, problems, revisions ->
+        PartA(sessions, plans, syllabus, problems, revisions)
+    }
+
+    private val partB = combine(
+        dao.observeMistakes(),
+        dao.observeDoubts(),
+        dao.observeBacklog(),
+        dao.observeTests(),
+        dao.observeExams()
+    ) { mistakes, doubts, backlog, tests, exams ->
+        PartB(mistakes, doubts, backlog, tests, exams)
+    }
+
+    private val partC = combine(
+        dao.observeGoals(),
+        prefs.dailyGoalMinutesFlow,
+        prefs.skippedTodayFlow
+    ) { goals, goalMin, skipped ->
+        PartC(goals, goalMin, skipped)
+    }
+
+    val stateFlow: Flow<AppStateSnapshot> = combine(partA, partB, partC) { a, b, c ->
+        AppStateSnapshot(
+            settings = AppSettings(dailyGoalMinutes = c.dailyGoalMinutes),
+            syllabus = a.syllabus.map { it.toDomain() },
+            sessions = a.sessions.map { it.toDomain() },
+            plannedSessions = a.plans.map { it.toDomain() },
+            problems = a.problems.map { it.toDomain() },
+            revisions = a.revisions.map { it.toDomain() },
+            mistakes = b.mistakes.map { it.toDomain() },
+            doubts = b.doubts.map { it.toDomain() },
+            backlog = b.backlog.map { it.toDomain() },
+            tests = b.tests.map { it.toDomain() },
+            exams = b.exams.map { it.toDomain() },
+            goals = c.goals.map { it.toDomain() },
+            skippedToday = c.skippedToday
+        )
+    }
+
+    suspend fun getSnapshot(): AppStateSnapshot = AppStateSnapshot(
+        settings = AppSettings(dailyGoalMinutes = prefs.getDailyGoalMinutes()),
+        syllabus = dao.getAllSyllabus().map { it.toDomain() },
+        sessions = dao.getAllSessions().map { it.toDomain() },
+        plannedSessions = dao.getAllPlannedSessions().map { it.toDomain() },
+        problems = dao.getAllProblems().map { it.toDomain() },
+        revisions = dao.getAllRevisions().map { it.toDomain() },
+        mistakes = dao.getAllMistakes().map { it.toDomain() },
+        doubts = dao.getAllDoubts().map { it.toDomain() },
+        backlog = dao.getAllBacklog().map { it.toDomain() },
+        tests = dao.getAllTests().map { it.toDomain() },
+        exams = dao.getAllExams().map { it.toDomain() },
+        goals = dao.getAllGoals().map { it.toDomain() },
+        skippedToday = prefs.getSkippedToday()
+    )
+
+    suspend fun isDatabaseEmpty(): Boolean = dao.getTotalRecordCount() == 0
+
+    suspend fun runMidnightRolloverAndSanitize(realToday: LocalDate = LocalDate.now()): Boolean {
+        val realTodayStr = NormalizationEngine.formatLocalDate(realToday)
+        var changed = false
+        database.withTransaction {
+            val snap = getSnapshot()
+            val sanitized = NormalizationEngine.sanitizeBacklogAndLegacyState(snap)
+            val rollover = SmartPlanEngine.rolloverMissedPlans(sanitized, realTodayStr)
+            if (rollover.changed || sanitized.backlog.size != snap.backlog.size) {
+                dao.clearPlannedSessions()
+                dao.insertPlannedSessions(rollover.remainingPlans.map { it.toEntity() })
+                dao.clearBacklog()
+                dao.insertBacklogList(rollover.updatedBacklog.map { it.toEntity() })
+                changed = true
+            }
+            if (changed) {
+                val mastered = MasteryEngine.updateAllTopicMastery(
+                    sanitized.syllabus, sanitized.sessions, sanitized.problems, sanitized.revisions, sanitized.tests
+                )
+                dao.clearSyllabus()
+                dao.insertSyllabusList(mastered.map { it.toEntity() })
+            }
+        }
+        prefs.setLastOpenDate(realTodayStr)
+        if (changed) onDataMutated()
+        return changed
+    }
+
+    suspend fun saveOrUpdateSession(
+        session: StudySession,
+        autoScheduleR1: Boolean,
+        matchesActiveSession: Boolean,
+        activeSession: ActiveStudySessionState?
+    ) {
+        val studiedKey = NormalizationEngine.makeTopicKey(session.subject, session.topic)
+        database.withTransaction {
+            val snap = getSnapshot()
+            val prevSession = dao.getSessionById(session.id)?.toDomain()
+            val cleanSubj = NormalizationEngine.normalizeSubjectName(session.subject, snap).ifEmpty { session.subject }
+            val cleanSession = session.copy(
+                subject = cleanSubj,
+                chapter = NormalizationEngine.normalizeWhitespace(session.chapter).ifEmpty { "General" },
+                topic = NormalizationEngine.normalizeWhitespace(session.topic)
+            )
+            dao.upsertSession(cleanSession.toEntity())
+
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            var syllabusNow = dao.getAllSyllabus().map { it.toDomain() }.toMutableList()
+            val existingSylIdx = syllabusNow.indexOfFirst { NormalizationEngine.makeTopicKey(it.subject, it.topic) == studiedKey }
+            if (existingSylIdx < 0) {
+                syllabusNow.add(
+                    SyllabusTopic(
+                        id = NormalizationEngine.generateId("s"),
+                        category = cleanSession.category,
+                        subject = cleanSession.subject,
+                        chapter = cleanSession.chapter,
+                        topic = cleanSession.topic,
+                        status = "LEARNING",
+                        conceptLevel = cleanSession.understanding.toDouble(),
+                        problemLevel = if (cleanSession.qAttempted > 0) {
+                            minOf(100, round((cleanSession.qCorrect.toDouble() / cleanSession.qAttempted) * 100.0).toInt())
+                        } else 0,
+                        lastStudied = cleanSession.date
+                    )
+                )
+            } else {
+                val cur = syllabusNow[existingSylIdx]
+                val nextChap = if (cleanSession.chapter.isNotBlank() && cleanSession.chapter != "General") cleanSession.chapter else cur.chapter
+                val nextDate = if (cur.lastStudied.isBlank() || cleanSession.date >= cur.lastStudied) cleanSession.date else cur.lastStudied
+                syllabusNow[existingSylIdx] = cur.copy(chapter = nextChap, lastStudied = nextDate)
+            }
+
+            var revisionsNow = dao.getAllRevisions().map { it.toDomain() }
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+
+            var advancedRev = false
+            if (prevSession == null && cleanSession.type == "Revision") {
+                val dueRev = revisionsNow.firstOrNull {
+                    it.status == "DUE" &&
+                        it.scheduledDate <= cleanSession.date &&
+                        NormalizationEngine.makeTopicKey(it.subject, it.topic) == studiedKey
+                }
+                if (dueRev != null) {
+                    val passed = if (cleanSession.understanding >= 3) "Yes" else "No"
+                    val res = RevisionEngine.completeAndAdvanceRevision(
+                        targetId = dueRev.id,
+                        completedDateStr = cleanSession.date,
+                        understanding = cleanSession.understanding,
+                        recall = passed,
+                        explain = passed,
+                        revisions = revisionsNow,
+                        syllabus = syllabusNow,
+                        sessions = sessionsNow,
+                        problems = problemsNow,
+                        tests = testsNow,
+                        stateForInference = snap
+                    )
+                    revisionsNow = res.updatedRevisions
+                    syllabusNow = res.updatedSyllabus.toMutableList()
+                    advancedRev = true
+                }
+            }
+
+            if (prevSession == null && !advancedRev && autoScheduleR1) {
+                val hasDue = revisionsNow.any {
+                    NormalizationEngine.makeTopicKey(it.subject, it.topic) == studiedKey && it.status == "DUE"
+                }
+                if (!hasDue) {
+                    val base = NormalizationEngine.parseLocalDate(cleanSession.date) ?: LocalDate.now()
+                    revisionsNow = listOf(
+                        RevisionItem(
+                            id = NormalizationEngine.generateId("rev"),
+                            subject = cleanSession.subject,
+                            topic = cleanSession.topic,
+                            stage = "R1",
+                            scheduledDate = NormalizationEngine.formatLocalDate(base.plusDays(1L)),
+                            status = "DUE",
+                            completedDate = "",
+                            understanding = 0
+                        )
+                    ) + revisionsNow
+                }
+            }
+
+            // Reconcile previous topic if edited
+            if (prevSession != null && NormalizationEngine.makeTopicKey(prevSession.subject, prevSession.topic) != studiedKey) {
+                revisionsNow = MasteryEngine.cleanupOrphanedR1Revisions(
+                    prevSession.subject, prevSession.topic, sessionsNow, problemsNow, revisionsNow, testsNow
+                )
+                syllabusNow = MasteryEngine.updateTopicMastery(
+                    syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                    prevSession.subject, prevSession.topic, resetMode = ResetMode.SESSION
+                ).toMutableList()
+            }
+
+            val finalSyllabus = MasteryEngine.updateTopicMastery(
+                syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                cleanSession.subject, cleanSession.topic
+            )
+
+            dao.clearSyllabus()
+            dao.insertSyllabusList(finalSyllabus.map { it.toEntity() })
+            dao.clearRevisions()
+            dao.insertRevisions(revisionsNow.map { it.toEntity() })
+
+            // Update matching planned sessions & backlog
+            val activePlanId = if (matchesActiveSession) activeSession?.planId else null
+            val activeBacklogId = if (matchesActiveSession) activeSession?.backlogId else null
+            dao.getAllPlannedSessions().map { it.toDomain() }.forEach { p ->
+                if ((activePlanId != null && p.id == activePlanId) ||
+                    (p.date == cleanSession.date && NormalizationEngine.makeTopicKey(p.subject, p.topic) == studiedKey)
+                ) {
+                    dao.upsertPlannedSession(p.copy(status = "COMPLETED").toEntity())
+                }
+            }
+            dao.getAllBacklog().map { it.toDomain() }.forEach { b ->
+                if ((activeBacklogId != null && b.id == activeBacklogId) ||
+                    NormalizationEngine.makeTopicKey(b.subject, b.topic) == studiedKey
+                ) {
+                    dao.deleteBacklogById(b.id)
+                }
+            }
+        }
+
+        val skipped = prefs.getSkippedToday()
+        if (skipped.date == cleanDate(session.date) && studiedKey in skipped.keys) {
+            prefs.setSkippedToday(skipped.copy(keys = skipped.keys.filterNot { it == studiedKey }))
+        }
+        if (matchesActiveSession) {
+            prefs.setActiveSession(null)
+        }
+        onDataMutated()
+    }
+
+    suspend fun deleteSession(sessionId: String) {
+        database.withTransaction {
+            val session = dao.getSessionById(sessionId)?.toDomain() ?: return@withTransaction
+            dao.deleteSessionById(sessionId)
+
+            val sKey = NormalizationEngine.makeTopicKey(session.subject, session.topic)
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val stillStudiedOnDate = sessionsNow.any {
+                it.date == session.date && NormalizationEngine.makeTopicKey(it.subject, it.topic) == sKey
+            }
+            if (!stillStudiedOnDate) {
+                dao.getAllPlannedSessions().map { it.toDomain() }.forEach { p ->
+                    if (p.date == session.date &&
+                        NormalizationEngine.makeTopicKey(p.subject, p.topic) == sKey &&
+                        p.status == "COMPLETED"
+                    ) {
+                        dao.upsertPlannedSession(p.copy(status = "PLANNED").toEntity())
+                    }
+                }
+            }
+
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            val cleanedRevs = MasteryEngine.cleanupOrphanedR1Revisions(
+                session.subject, session.topic,
+                sessionsNow, problemsNow,
+                dao.getAllRevisions().map { it.toDomain() },
+                testsNow
+            )
+            dao.clearRevisions()
+            dao.insertRevisions(cleanedRevs.map { it.toEntity() })
+
+            val updatedSyl = MasteryEngine.updateTopicMastery(
+                dao.getAllSyllabus().map { it.toDomain() },
+                sessionsNow, problemsNow, cleanedRevs, testsNow,
+                session.subject, session.topic, resetMode = ResetMode.SESSION
+            )
+            dao.clearSyllabus()
+            dao.insertSyllabusList(updatedSyl.map { it.toEntity() })
+        }
+        onDataMutated()
+    }
+
+    suspend fun savePlannedSession(plan: PlannedSession) {
+        database.withTransaction {
+            val snap = getSnapshot()
+            val cleanSubj = NormalizationEngine.normalizeSubjectName(plan.subject, snap).ifEmpty { plan.subject }
+            dao.upsertPlannedSession(
+                plan.copy(
+                    subject = cleanSubj,
+                    chapter = NormalizationEngine.normalizeWhitespace(plan.chapter).ifEmpty { "General" },
+                    topic = NormalizationEngine.normalizeWhitespace(plan.topic)
+                ).toEntity()
+            )
+        }
+        onDataMutated()
+    }
+
+    suspend fun generateManualPlanAdditions(selectedDate: String, today: LocalDate = LocalDate.now()): Int {
+        var addedCount = 0
+        database.withTransaction {
+            val snap = getSnapshot()
+            val res = SmartPlanEngine.generateManualFocusAdditions(snap, selectedDate, today)
+            if (res.clearedSkipped) {
+                prefs.setSkippedToday(res.updatedSkipped)
+            }
+            if (res.addedPlans.isNotEmpty()) {
+                dao.insertPlannedSessions(res.addedPlans.map { it.toEntity() })
+                addedCount = res.addedPlans.size
+            }
+        }
+        if (addedCount > 0) onDataMutated()
+        return addedCount
+    }
+
+    suspend fun skipPlanItem(item: SmartPlanEngine.DailyPlanItem, selectedDate: String) {
+        val key = NormalizationEngine.makeTopicKey(item.subj, item.topic)
+        val curSkipped = prefs.getSkippedToday()
+        val nextKeys = if (curSkipped.date == selectedDate) {
+            (curSkipped.keys + key).distinct()
+        } else {
+            listOf(key)
+        }
+        prefs.setSkippedToday(SkippedTodayState(selectedDate, nextKeys))
+
+        database.withTransaction {
+            if (item.planId != null) {
+                dao.deletePlannedSessionById(item.planId)
+            }
+            val active = prefs.getActiveSession()
+            if (active != null && NormalizationEngine.makeTopicKey(active.subj, active.topic) == key) {
+                prefs.setActiveSession(null)
+            }
+            if (item.revId == null && item.type != "OVERDUE REVISION" && item.type != "REVISION DUE" && item.type != "BACKLOG") {
+                val exists = dao.getAllBacklog().any {
+                    NormalizationEngine.makeTopicKey(it.subject, it.topic) == key
+                }
+                if (!exists) {
+                    dao.upsertBacklog(
+                        BacklogItem(
+                            id = NormalizationEngine.generateId("b"),
+                            date = selectedDate,
+                            subject = item.subj,
+                            topic = item.topic,
+                            category = item.category,
+                            chapter = item.chapter
+                        ).toEntity()
+                    )
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun dismissBacklogItem(id: String) {
+        dao.deleteBacklogById(id)
+        onDataMutated()
+    }
+
+    suspend fun completeRevisionEvaluation(
+        revId: String,
+        completedDate: String,
+        understanding: Int,
+        recall: String,
+        explain: String
+    ): RevisionItem? {
+        var scheduled: RevisionItem? = null
+        database.withTransaction {
+            val snap = getSnapshot()
+            val res = RevisionEngine.completeAndAdvanceRevision(
+                targetId = revId,
+                completedDateStr = completedDate,
+                understanding = understanding,
+                recall = recall,
+                explain = explain,
+                revisions = snap.revisions,
+                syllabus = snap.syllabus,
+                sessions = snap.sessions,
+                problems = snap.problems,
+                tests = snap.tests,
+                stateForInference = snap
+            )
+            scheduled = res.scheduledNext
+            dao.clearRevisions()
+            dao.insertRevisions(res.updatedRevisions.map { it.toEntity() })
+            dao.clearSyllabus()
+            dao.insertSyllabusList(res.updatedSyllabus.map { it.toEntity() })
+        }
+        onDataMutated()
+        return scheduled
+    }
+
+    suspend fun deleteRevision(id: String) {
+        database.withTransaction {
+            val rev = dao.getRevisionById(id)?.toDomain() ?: return@withTransaction
+            dao.deleteRevisionById(id)
+            val updatedSyl = MasteryEngine.updateTopicMastery(
+                dao.getAllSyllabus().map { it.toDomain() },
+                dao.getAllSessions().map { it.toDomain() },
+                dao.getAllProblems().map { it.toDomain() },
+                dao.getAllRevisions().map { it.toDomain() },
+                dao.getAllTests().map { it.toDomain() },
+                rev.subject, rev.topic, resetMode = ResetMode.REVISION
+            )
+            dao.clearSyllabus()
+            dao.insertSyllabusList(updatedSyl.map { it.toEntity() })
+        }
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateProblem(problem: ProblemLog) {
+        database.withTransaction {
+            val snap = getSnapshot()
+            val prev = dao.getProblemById(problem.id)?.toDomain()
+            val cleanSubj = NormalizationEngine.normalizeSubjectName(problem.subject, snap).ifEmpty { problem.subject }
+            val cleanProb = problem.copy(
+                subject = cleanSubj,
+                topic = NormalizationEngine.normalizeWhitespace(problem.topic),
+                source = NormalizationEngine.normalizeWhitespace(problem.source)
+            )
+            dao.upsertProblem(cleanProb.toEntity())
+
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val revisionsNow = dao.getAllRevisions().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            var syllabusNow = dao.getAllSyllabus().map { it.toDomain() }.toMutableList()
+
+            val key = NormalizationEngine.makeTopicKey(cleanProb.subject, cleanProb.topic)
+            val idx = syllabusNow.indexOfFirst { NormalizationEngine.makeTopicKey(it.subject, it.topic) == key }
+            if (idx < 0) {
+                syllabusNow.add(
+                    SyllabusTopic(
+                        id = NormalizationEngine.generateId("s"),
+                        category = NormalizationEngine.inferSubjectCategory(cleanProb.subject, snap),
+                        subject = cleanProb.subject,
+                        chapter = "General",
+                        topic = cleanProb.topic,
+                        status = "LEARNING",
+                        conceptLevel = 3.0,
+                        problemLevel = 0,
+                        lastStudied = cleanProb.date
+                    )
+                )
+            } else if (syllabusNow[idx].lastStudied.isBlank() || cleanProb.date >= syllabusNow[idx].lastStudied) {
+                syllabusNow[idx] = syllabusNow[idx].copy(lastStudied = cleanProb.date)
+            }
+
+            if (prev != null && NormalizationEngine.makeTopicKey(prev.subject, prev.topic) != key) {
+                syllabusNow = MasteryEngine.updateTopicMastery(
+                    syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                    prev.subject, prev.topic, resetMode = ResetMode.PROBLEM
+                ).toMutableList()
+            }
+            val finalSyl = MasteryEngine.updateTopicMastery(
+                syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                cleanProb.subject, cleanProb.topic
+            )
+            dao.clearSyllabus()
+            dao.insertSyllabusList(finalSyl.map { it.toEntity() })
+        }
+        onDataMutated()
+    }
+
+    suspend fun deleteProblem(id: String) {
+        database.withTransaction {
+            val prob = dao.getProblemById(id)?.toDomain() ?: return@withTransaction
+            dao.deleteProblemById(id)
+            val updatedSyl = MasteryEngine.updateTopicMastery(
+                dao.getAllSyllabus().map { it.toDomain() },
+                dao.getAllSessions().map { it.toDomain() },
+                dao.getAllProblems().map { it.toDomain() },
+                dao.getAllRevisions().map { it.toDomain() },
+                dao.getAllTests().map { it.toDomain() },
+                prob.subject, prob.topic, resetMode = ResetMode.PROBLEM
+            )
+            dao.clearSyllabus()
+            dao.insertSyllabusList(updatedSyl.map { it.toEntity() })
+        }
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateTest(
+        record: TestRecord,
+        convertFromExamId: String? = null,
+        removeConvertedExam: Boolean = true,
+        today: LocalDate = LocalDate.now()
+    ) {
+        val realTodayStr = NormalizationEngine.formatLocalDate(today)
+        database.withTransaction {
+            val snap = getSnapshot()
+            val existing = dao.getTestById(record.id)?.toDomain()
+            val cleanSubj = NormalizationEngine.normalizeSubjectName(record.subject, snap).ifEmpty { record.subject }
+            val weakList = NormalizationEngine.normalizeTopicList(record.weakTopics)
+            val cleanTest = record.copy(
+                name = NormalizationEngine.normalizeWhitespace(record.name),
+                subject = cleanSubj,
+                date = NormalizationEngine.normalizeDateStr(record.date).ifEmpty { record.date },
+                weakTopics = weakList.joinToString(", ")
+            )
+            dao.upsertTest(cleanTest.toEntity())
+
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            var revisionsNow = dao.getAllRevisions().map { it.toDomain() }
+            var syllabusNow = MasteryEngine.updateAllTopicMastery(
+                dao.getAllSyllabus().map { it.toDomain() },
+                sessionsNow, problemsNow, revisionsNow, testsNow
+            )
+
+            if (existing != null) {
+                val oldWeak = NormalizationEngine.normalizeTopicList(existing.weakTopics)
+                val newWeakLower = weakList.map { it.lowercase() }.toSet()
+                oldWeak.forEach { oldTp ->
+                    if (!existing.subject.equals(cleanTest.subject, ignoreCase = true) || oldTp.lowercase() !in newWeakLower) {
+                        revisionsNow = MasteryEngine.cleanupOrphanedR1Revisions(
+                            existing.subject, oldTp, sessionsNow, problemsNow, revisionsNow, testsNow
+                        )
+                        syllabusNow = MasteryEngine.updateTopicMastery(
+                            syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                            existing.subject, oldTp, resetMode = ResetMode.PROBLEM
+                        )
+                    }
+                }
+            }
+
+            if (weakList.isNotEmpty()) {
+                val anchor = if (cleanTest.date > realTodayStr) cleanTest.date else realTodayStr
+                val baseDate = NormalizationEngine.parseLocalDate(anchor) ?: today
+                val tomorrowStr = NormalizationEngine.formatLocalDate(baseDate.plusDays(1L))
+                val mutSyl = syllabusNow.toMutableList()
+                val mutRevs = revisionsNow.toMutableList()
+
+                weakList.forEach { cleanTopic ->
+                    val tKey = NormalizationEngine.makeTopicKey(cleanTest.subject, cleanTopic)
+                    val sIdx = mutSyl.indexOfFirst { NormalizationEngine.makeTopicKey(it.subject, it.topic) == tKey }
+                    if (sIdx < 0) {
+                        mutSyl.add(
+                            SyllabusTopic(
+                                id = NormalizationEngine.generateId("s"),
+                                category = NormalizationEngine.inferSubjectCategory(cleanTest.subject, snap),
+                                subject = cleanTest.subject,
+                                chapter = "General",
+                                topic = cleanTopic,
+                                status = "DEVELOPING",
+                                conceptLevel = 2.5,
+                                problemLevel = 33,
+                                lastStudied = cleanTest.date
+                            )
+                        )
+                    } else if (mutSyl[sIdx].lastStudied.isBlank() || cleanTest.date > mutSyl[sIdx].lastStudied) {
+                        mutSyl[sIdx] = mutSyl[sIdx].copy(lastStudied = cleanTest.date)
+                    }
+                    val updatedList = MasteryEngine.updateTopicMastery(
+                        mutSyl, sessionsNow, problemsNow, mutRevs, testsNow, cleanTest.subject, cleanTopic
+                    )
+                    mutSyl.clear()
+                    mutSyl.addAll(updatedList)
+
+                    val hasDue = mutRevs.any {
+                        NormalizationEngine.makeTopicKey(it.subject, it.topic) == tKey && it.status == "DUE"
+                    }
+                    if (!hasDue) {
+                        mutRevs.add(
+                            0,
+                            RevisionItem(
+                                id = NormalizationEngine.generateId("rev"),
+                                subject = cleanTest.subject,
+                                topic = cleanTopic,
+                                stage = "R1",
+                                scheduledDate = tomorrowStr,
+                                status = "DUE",
+                                completedDate = "",
+                                understanding = 0
+                            )
+                        )
+                    }
+                }
+                syllabusNow = mutSyl
+                revisionsNow = mutRevs
+            }
+
+            dao.clearSyllabus()
+            dao.insertSyllabusList(syllabusNow.map { it.toEntity() })
+            dao.clearRevisions()
+            dao.insertRevisions(revisionsNow.map { it.toEntity() })
+
+            if (convertFromExamId != null && removeConvertedExam) {
+                dao.deleteExamById(convertFromExamId)
+            }
+        }
+        if (convertFromExamId != null && removeConvertedExam) {
+            prefs.setSelectedHomeExamId("")
+        }
+        onDataMutated()
+    }
+
+    suspend fun deleteTest(id: String) {
+        database.withTransaction {
+            val target = dao.getTestById(id)?.toDomain() ?: return@withTransaction
+            dao.deleteTestById(id)
+
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            var revisionsNow = dao.getAllRevisions().map { it.toDomain() }
+            var syllabusNow = MasteryEngine.updateAllTopicMastery(
+                dao.getAllSyllabus().map { it.toDomain() },
+                sessionsNow, problemsNow, revisionsNow, testsNow
+            )
+
+            NormalizationEngine.normalizeTopicList(target.weakTopics).forEach { cleanTopic ->
+                revisionsNow = MasteryEngine.cleanupOrphanedR1Revisions(
+                    target.subject, cleanTopic, sessionsNow, problemsNow, revisionsNow, testsNow
+                )
+                syllabusNow = MasteryEngine.updateTopicMastery(
+                    syllabusNow, sessionsNow, problemsNow, revisionsNow, testsNow,
+                    target.subject, cleanTopic, resetMode = ResetMode.PROBLEM
+                )
+            }
+            dao.clearRevisions()
+            dao.insertRevisions(revisionsNow.map { it.toEntity() })
+            dao.clearSyllabus()
+            dao.insertSyllabusList(syllabusNow.map { it.toEntity() })
+        }
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateExam(exam: ExamItem) {
+        val snap = getSnapshot()
+        val subjParts = NormalizationEngine.normalizeTopicList(exam.subjects)
+            .map { NormalizationEngine.normalizeSubjectName(it, snap) }
+            .filter { it.isNotEmpty() }
+        val cleanExam = exam.copy(
+            name = NormalizationEngine.normalizeWhitespace(exam.name),
+            date = NormalizationEngine.normalizeDateStr(exam.date).ifEmpty { exam.date },
+            subjects = if (subjParts.isNotEmpty()) subjParts.distinctBy { it.lowercase() }.joinToString(", ") else "General",
+            syllabus = NormalizationEngine.normalizeTopicList(exam.syllabus),
+            priority = if (exam.priority in ExamReadinessEngine.EXAM_PRIORITY_RANK) exam.priority else "High"
+        )
+        dao.upsertExam(cleanExam.toEntity())
+        prefs.setSelectedHomeExamId(cleanExam.id)
+        onDataMutated()
+    }
+
+    suspend fun deleteExam(id: String) {
+        dao.deleteExamById(id)
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateMistake(entry: MistakeEntry) {
+        dao.upsertMistake(entry.toEntity())
+        onDataMutated()
+    }
+
+    suspend fun deleteMistake(id: String) {
+        dao.deleteMistakeById(id)
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateDoubt(item: DoubtItem) {
+        dao.upsertDoubt(item.toEntity())
+        onDataMutated()
+    }
+
+    suspend fun deleteDoubt(id: String) {
+        dao.deleteDoubtById(id)
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateGoal(goal: GoalItem) {
+        val clamped = goal.current.coerceIn(0, 100)
+        val status = if (clamped >= 100) "Completed" else goal.status
+        dao.upsertGoal(goal.copy(current = clamped, status = status).toEntity())
+        onDataMutated()
+    }
+
+    suspend fun reopenGoal(goal: GoalItem) {
+        val next = minOf(goal.current.takeIf { it > 0 } ?: 75, 75)
+        dao.upsertGoal(goal.copy(status = "Active", current = next).toEntity())
+        onDataMutated()
+    }
+
+    suspend fun deleteGoal(id: String) {
+        dao.deleteGoalById(id)
+        onDataMutated()
+    }
+
+    suspend fun deleteSyllabusTopic(id: String) {
+        dao.deleteSyllabusById(id)
+        onDataMutated()
+    }
+
+    suspend fun replaceAllData(snapshot: AppStateSnapshot) {
+        database.withTransaction {
+            dao.clearSessions()
+            dao.clearPlannedSessions()
+            dao.clearSyllabus()
+            dao.clearProblems()
+            dao.clearRevisions()
+            dao.clearMistakes()
+            dao.clearDoubts()
+            dao.clearBacklog()
+            dao.clearTests()
+            dao.clearExams()
+            dao.clearGoals()
+
+            dao.insertSessions(snapshot.sessions.map { it.toEntity() })
+            dao.insertPlannedSessions(snapshot.plannedSessions.map { it.toEntity() })
+            dao.insertSyllabusList(snapshot.syllabus.map { it.toEntity() })
+            dao.insertProblems(snapshot.problems.map { it.toEntity() })
+            dao.insertRevisions(snapshot.revisions.map { it.toEntity() })
+            dao.insertMistakes(snapshot.mistakes.map { it.toEntity() })
+            dao.insertDoubts(snapshot.doubts.map { it.toEntity() })
+            dao.insertBacklogList(snapshot.backlog.map { it.toEntity() })
+            dao.insertTests(snapshot.tests.map { it.toEntity() })
+            dao.insertExams(snapshot.exams.map { it.toEntity() })
+            dao.insertGoals(snapshot.goals.map { it.toEntity() })
+        }
+        prefs.setDailyGoalMinutes(snapshot.settings.dailyGoalMinutes)
+        prefs.setSkippedToday(snapshot.skippedToday)
+        onDataMutated()
+    }
+
+    suspend fun importBackupJson(rawJson: String, mergeWithExisting: Boolean): AppStateSnapshot {
+        val parsed = BackupJsonCodec.decodeLenient(rawJson)
+        val target = if (mergeWithExisting) {
+            BackupJsonCodec.mergeSnapshots(getSnapshot(), parsed)
+        } else {
+            parsed
+        }
+        replaceAllData(target)
+        return target
+    }
+
+    suspend fun resetAllData() {
+        prefs.setActiveSession(null)
+        prefs.setSelectedHomeExamId("")
+        replaceAllData(AppStateSnapshot())
+    }
+
+    private fun cleanDate(raw: String): String = NormalizationEngine.normalizeDateStr(raw).ifEmpty { raw }
+
+    private data class PartA(
+        val sessions: List<com.studycortex.pro.data.local.entities.SessionEntity>,
+        val plans: List<com.studycortex.pro.data.local.entities.PlannedSessionEntity>,
+        val syllabus: List<com.studycortex.pro.data.local.entities.SyllabusTopicEntity>,
+        val problems: List<com.studycortex.pro.data.local.entities.ProblemEntity>,
+        val revisions: List<com.studycortex.pro.data.local.entities.RevisionEntity>
+    )
+
+    private data class PartB(
+        val mistakes: List<com.studycortex.pro.data.local.entities.MistakeEntity>,
+        val doubts: List<com.studycortex.pro.data.local.entities.DoubtEntity>,
+        val backlog: List<com.studycortex.pro.data.local.entities.BacklogEntity>,
+        val tests: List<com.studycortex.pro.data.local.entities.TestRecordEntity>,
+        val exams: List<com.studycortex.pro.data.local.entities.ExamEntity>
+    )
+
+    private data class PartC(
+        val goals: List<com.studycortex.pro.data.local.entities.GoalEntity>,
+        val dailyGoalMinutes: Int,
+        val skippedToday: SkippedTodayState
+    )
+}
