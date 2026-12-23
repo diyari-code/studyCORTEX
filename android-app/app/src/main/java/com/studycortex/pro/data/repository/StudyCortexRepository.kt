@@ -321,18 +321,79 @@ class StudyCortexRepository(
     }
 
     suspend fun savePlannedSession(plan: PlannedSession) {
+        val normDate = NormalizationEngine.normalizeDateStr(plan.date).ifEmpty { NormalizationEngine.formatLocalDate() }
+        val todayStr = NormalizationEngine.formatLocalDate()
+        var topicKey = ""
         database.withTransaction {
             val snap = getSnapshot()
             val cleanSubj = NormalizationEngine.normalizeSubjectName(plan.subject, snap).ifEmpty { plan.subject }
+            val cleanChap = NormalizationEngine.normalizeWhitespace(plan.chapter).ifEmpty { "General" }
+            val cleanTopic = NormalizationEngine.normalizeWhitespace(plan.topic)
+            val cleanCat = plan.category.ifBlank { NormalizationEngine.inferSubjectCategory(cleanSubj, snap) }
+                .uppercase(java.util.Locale.ROOT)
+            topicKey = NormalizationEngine.makeTopicKey(cleanSubj, cleanTopic)
+
+            // Replace any other uncompleted duplicate plan for the same topic & date
+            dao.getAllPlannedSessions().map { it.toDomain() }.forEach { existing ->
+                val exDate = NormalizationEngine.normalizeDateStr(existing.date).ifEmpty { existing.date }
+                if (existing.id != plan.id &&
+                    existing.status != "COMPLETED" &&
+                    exDate == normDate &&
+                    NormalizationEngine.makeTopicKey(existing.subject, existing.topic) == topicKey
+                ) {
+                    dao.deletePlannedSessionById(existing.id)
+                }
+            }
+
+            // Re-planning a backlog topic moves it back into active daily plan
+            if (normDate >= todayStr) {
+                dao.getAllBacklog().map { it.toDomain() }.forEach { b ->
+                    if (NormalizationEngine.makeTopicKey(b.subject, b.topic) == topicKey) {
+                        dao.deleteBacklogById(b.id)
+                    }
+                }
+            }
+
             dao.upsertPlannedSession(
                 plan.copy(
+                    date = normDate,
+                    category = cleanCat,
                     subject = cleanSubj,
-                    chapter = NormalizationEngine.normalizeWhitespace(plan.chapter).ifEmpty { "General" },
-                    topic = NormalizationEngine.normalizeWhitespace(plan.topic)
+                    chapter = cleanChap,
+                    topic = cleanTopic,
+                    dur = plan.dur.coerceAtLeast(1)
                 ).toEntity()
             )
         }
+        // CRITICAL FIX: clear skippedToday key if user explicitly re-plans a previously skipped topic!
+        if (topicKey.isNotEmpty()) {
+            val skipped = prefs.getSkippedToday()
+            val skippedDate = NormalizationEngine.normalizeDateStr(skipped.date).ifEmpty { skipped.date }
+            if (skippedDate == normDate && topicKey in skipped.keys) {
+                prefs.setSkippedToday(skipped.copy(keys = skipped.keys.filterNot { it == topicKey }))
+            }
+        }
         onDataMutated()
+    }
+
+    suspend fun deletePlannedSession(planId: String): Boolean {
+        var deletedPlan: PlannedSession? = null
+        var stoppedActive = false
+        database.withTransaction {
+            deletedPlan = dao.getPlannedSessionById(planId)?.toDomain()
+            if (deletedPlan != null) {
+                dao.deletePlannedSessionById(planId)
+            }
+        }
+        deletedPlan?.let { p ->
+            removeTopicFromSkipped(p.subject, p.topic)
+            if (prefs.getActiveSession()?.planId == planId) {
+                prefs.setActiveSession(null)
+                stoppedActive = true
+            }
+            onDataMutated()
+        }
+        return stoppedActive
     }
 
     suspend fun generateManualPlanAdditions(selectedDate: String, today: LocalDate = LocalDate.now()): Int {
@@ -353,14 +414,16 @@ class StudyCortexRepository(
     }
 
     suspend fun skipPlanItem(item: SmartPlanEngine.DailyPlanItem, selectedDate: String) {
+        val normSelected = NormalizationEngine.normalizeDateStr(selectedDate).ifEmpty { selectedDate }
         val key = NormalizationEngine.makeTopicKey(item.subj, item.topic)
         val curSkipped = prefs.getSkippedToday()
-        val nextKeys = if (curSkipped.date == selectedDate) {
+        val curDate = NormalizationEngine.normalizeDateStr(curSkipped.date).ifEmpty { curSkipped.date }
+        val nextKeys = if (curDate == normSelected) {
             (curSkipped.keys + key).distinct()
         } else {
             listOf(key)
         }
-        prefs.setSkippedToday(SkippedTodayState(selectedDate, nextKeys))
+        prefs.setSkippedToday(SkippedTodayState(normSelected, nextKeys))
 
         database.withTransaction {
             if (item.planId != null) {
@@ -378,7 +441,7 @@ class StudyCortexRepository(
                     dao.upsertBacklog(
                         BacklogItem(
                             id = NormalizationEngine.generateId("b"),
-                            date = selectedDate,
+                            date = normSelected,
                             subject = item.subj,
                             topic = item.topic,
                             category = item.category,
@@ -391,9 +454,19 @@ class StudyCortexRepository(
         onDataMutated()
     }
 
-    suspend fun dismissBacklogItem(id: String) {
+    suspend fun dismissBacklogItem(id: String): Boolean {
+        val existing = dao.getBacklogById(id)?.toDomain()
         dao.deleteBacklogById(id)
+        var stoppedActive = false
+        if (existing != null) {
+            removeTopicFromSkipped(existing.subject, existing.topic)
+        }
+        if (prefs.getActiveSession()?.backlogId == id) {
+            prefs.setActiveSession(null)
+            stoppedActive = true
+        }
         onDataMutated()
+        return stoppedActive
     }
 
     suspend fun completeRevisionEvaluation(
@@ -430,8 +503,10 @@ class StudyCortexRepository(
     }
 
     suspend fun deleteRevision(id: String) {
+        var deletedRev: RevisionItem? = null
         database.withTransaction {
             val rev = dao.getRevisionById(id)?.toDomain() ?: return@withTransaction
+            deletedRev = rev
             dao.deleteRevisionById(id)
             val updatedSyl = MasteryEngine.updateTopicMastery(
                 dao.getAllSyllabus().map { it.toDomain() },
@@ -444,7 +519,10 @@ class StudyCortexRepository(
             dao.clearSyllabus()
             dao.insertSyllabusList(updatedSyl.map { it.toEntity() })
         }
-        onDataMutated()
+        deletedRev?.let {
+            removeTopicFromSkipped(it.subject, it.topic)
+            onDataMutated()
+        }
     }
 
     suspend fun saveOrUpdateProblem(problem: ProblemLog) {
@@ -505,12 +583,21 @@ class StudyCortexRepository(
         database.withTransaction {
             val prob = dao.getProblemById(id)?.toDomain() ?: return@withTransaction
             dao.deleteProblemById(id)
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            val cleanedRevs = MasteryEngine.cleanupOrphanedR1Revisions(
+                prob.subject, prob.topic,
+                sessionsNow, problemsNow,
+                dao.getAllRevisions().map { it.toDomain() },
+                testsNow
+            )
+            dao.clearRevisions()
+            dao.insertRevisions(cleanedRevs.map { it.toEntity() })
+
             val updatedSyl = MasteryEngine.updateTopicMastery(
                 dao.getAllSyllabus().map { it.toDomain() },
-                dao.getAllSessions().map { it.toDomain() },
-                dao.getAllProblems().map { it.toDomain() },
-                dao.getAllRevisions().map { it.toDomain() },
-                dao.getAllTests().map { it.toDomain() },
+                sessionsNow, problemsNow, cleanedRevs, testsNow,
                 prob.subject, prob.topic, resetMode = ResetMode.PROBLEM
             )
             dao.clearSyllabus()
@@ -685,6 +772,9 @@ class StudyCortexRepository(
 
     suspend fun deleteExam(id: String) {
         dao.deleteExamById(id)
+        if (prefs.getSelectedHomeExamId() == id) {
+            prefs.setSelectedHomeExamId("")
+        }
         onDataMutated()
     }
 
@@ -726,9 +816,54 @@ class StudyCortexRepository(
         onDataMutated()
     }
 
-    suspend fun deleteSyllabusTopic(id: String) {
-        dao.deleteSyllabusById(id)
-        onDataMutated()
+    suspend fun deleteSyllabusTopic(id: String): Boolean {
+        var deletedTopic: SyllabusTopic? = null
+        database.withTransaction {
+            val tp = dao.getSyllabusById(id)?.toDomain() ?: return@withTransaction
+            deletedTopic = tp
+            dao.deleteSyllabusById(id)
+
+            val tKey = NormalizationEngine.makeTopicKey(tp.subject, tp.topic)
+            val sessionsNow = dao.getAllSessions().map { it.toDomain() }
+            val problemsNow = dao.getAllProblems().map { it.toDomain() }
+            val testsNow = dao.getAllTests().map { it.toDomain() }
+            val currentRevs = dao.getAllRevisions().map { it.toDomain() }
+
+            val hasActivity = sessionsNow.any { NormalizationEngine.makeTopicKey(it.subject, it.topic) == tKey } ||
+                problemsNow.any { NormalizationEngine.makeTopicKey(it.subject, it.topic) == tKey } ||
+                testsNow.any { tst ->
+                    tst.subject.equals(tp.subject, ignoreCase = true) &&
+                        NormalizationEngine.normalizeTopicList(tst.weakTopics).any { it.equals(tp.topic, ignoreCase = true) }
+                }
+
+            val cleanedRevs = if (!hasActivity) {
+                currentRevs.filterNot {
+                    it.status == "DUE" && NormalizationEngine.makeTopicKey(it.subject, it.topic) == tKey
+                }
+            } else {
+                MasteryEngine.cleanupOrphanedR1Revisions(
+                    tp.subject, tp.topic, sessionsNow, problemsNow, currentRevs, testsNow
+                )
+            }
+            if (cleanedRevs.size != currentRevs.size) {
+                dao.clearRevisions()
+                dao.insertRevisions(cleanedRevs.map { it.toEntity() })
+            }
+        }
+        val didDelete = deletedTopic != null
+        deletedTopic?.let {
+            removeTopicFromSkipped(it.subject, it.topic)
+            onDataMutated()
+        }
+        return didDelete
+    }
+
+    private suspend fun removeTopicFromSkipped(subject: String, topic: String) {
+        val key = NormalizationEngine.makeTopicKey(subject, topic)
+        val skipped = prefs.getSkippedToday()
+        if (key in skipped.keys) {
+            prefs.setSkippedToday(skipped.copy(keys = skipped.keys.filterNot { it == key }))
+        }
     }
 
     suspend fun replaceAllData(snapshot: AppStateSnapshot) {

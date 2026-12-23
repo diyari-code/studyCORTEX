@@ -103,22 +103,63 @@ class BackupVaultManager(
         val uriStr = prefs.getSafBackupFolderUri() ?: return false
         return try {
             val treeUri = Uri.parse(uriStr)
+            val hasPersistedWrite = context.contentResolver.persistedUriPermissions.any {
+                it.uri == treeUri && it.isWritePermission
+            }
+            if (!hasPersistedWrite) {
+                prefs.setSafBackupFolderUri(null)
+                return false
+            }
             val tree = DocumentFile.fromTreeUri(context, treeUri)
             if (tree == null || !tree.exists() || !tree.canWrite()) {
                 return false
             }
             val existing = tree.findFile(SAF_LATEST_NAME)
+                ?: tree.listFiles().firstOrNull {
+                    it.name == SAF_LATEST_NAME || it.name == "$SAF_LATEST_NAME.json"
+                }
             val target = existing ?: tree.createFile("application/json", SAF_LATEST_NAME) ?: return false
-            context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                out.write(encodedJson.toByteArray(Charsets.UTF_8))
-                out.flush()
-            } ?: return false
+            val ok = writeBytesSafely(target.uri, encodedJson.toByteArray(Charsets.UTF_8))
+            if (!ok) return false
             prefs.setLastExternalBackupMs(nowMs)
             true
         } catch (_: SecurityException) {
             // Permission revoked externally — clear saved folder gracefully
             prefs.setSafBackupFolderUri(null)
             false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun writeBytesSafely(uri: Uri, bytes: ByteArray): Boolean {
+        // Android 11+ Scoped Storage providers can reject "wt"; truncate explicitly via ParcelFileDescriptor first.
+        try {
+            val pfd = try {
+                context.contentResolver.openFileDescriptor(uri, "rw")
+            } catch (_: Exception) {
+                context.contentResolver.openFileDescriptor(uri, "w")
+            }
+            if (pfd != null) {
+                pfd.use { descriptor ->
+                    java.io.FileOutputStream(descriptor.fileDescriptor).use { fos ->
+                        try { fos.channel.truncate(0L) } catch (_: Exception) {}
+                        fos.write(bytes)
+                        fos.flush()
+                        try { descriptor.fileDescriptor.sync() } catch (_: Exception) {}
+                    }
+                }
+                return true
+            }
+        } catch (_: Exception) {
+            // Fall through to openOutputStream for virtual document providers
+        }
+        return try {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+                true
+            } ?: false
         } catch (_: Exception) {
             false
         }
@@ -199,10 +240,9 @@ class BackupVaultManager(
         runCatching {
             val encoded = BackupJsonCodec.encode(repository.getSnapshot())
             val bytes = encoded.toByteArray(Charsets.UTF_8)
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: error("Could not open destination file for writing.")
+            if (!writeBytesSafely(uri, bytes)) {
+                error("Could not open destination file for writing.")
+            }
             prefs.setLastExternalBackupMs(System.currentTimeMillis())
             bytes.size.toLong()
         }

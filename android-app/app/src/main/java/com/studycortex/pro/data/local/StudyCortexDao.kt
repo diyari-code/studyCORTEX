@@ -100,6 +100,18 @@ interface StudyCortexDao {
     @Query("SELECT * FROM revisions WHERE id = :id LIMIT 1")
     suspend fun getRevisionById(id: String): RevisionEntity?
 
+    @Query("SELECT * FROM planned_sessions WHERE id = :id LIMIT 1")
+    suspend fun getPlannedSessionById(id: String): PlannedSessionEntity?
+
+    @Query("SELECT * FROM backlog WHERE id = :id LIMIT 1")
+    suspend fun getBacklogById(id: String): BacklogEntity?
+
+    @Query("SELECT * FROM syllabus WHERE id = :id LIMIT 1")
+    suspend fun getSyllabusById(id: String): SyllabusTopicEntity?
+
+    @Query("SELECT * FROM exams WHERE id = :id LIMIT 1")
+    suspend fun getExamById(id: String): ExamEntity?
+
     // Upserts & Inserts
     @Upsert suspend fun upsertSession(item: SessionEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertSessions(items: List<SessionEntity>)
@@ -160,6 +172,18 @@ interface StudyCortexDao {
     @Query("DELETE FROM exams") suspend fun clearExams()
     @Query("DELETE FROM goals") suspend fun clearGoals()
 
-    @Query("SELECT (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM syllabus) + (SELECT COUNT(*) FROM exams) + (SELECT COUNT(*) FROM tests) + (SELECT COUNT(*) FROM revisions) + (SELECT COUNT(*) FROM problems) + (SELECT COUNT(*) FROM goals) + (SELECT COUNT(*) FROM doubts) + (SELECT COUNT(*) FROM mistakes)")
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM sessions) + " +
+            "(SELECT COUNT(*) FROM planned_sessions) + " +
+            "(SELECT COUNT(*) FROM syllabus) + " +
+            "(SELECT COUNT(*) FROM exams) + " +
+            "(SELECT COUNT(*) FROM tests) + " +
+            "(SELECT COUNT(*) FROM revisions) + " +
+            "(SELECT COUNT(*) FROM problems) + " +
+            "(SELECT COUNT(*) FROM goals) + " +
+            "(SELECT COUNT(*) FROM doubts) + " +
+            "(SELECT COUNT(*) FROM mistakes) + " +
+            "(SELECT COUNT(*) FROM backlog)"
+    )
     suspend fun getTotalRecordCount(): Int
 }

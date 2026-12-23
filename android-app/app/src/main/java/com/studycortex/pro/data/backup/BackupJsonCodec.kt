@@ -44,7 +44,7 @@ object BackupJsonCodec {
     }
 
     fun encode(snapshot: AppStateSnapshot): String {
-        return prettyJson.encodeToString(snapshot)
+        return prettyJson.encodeToString(AppStateSnapshot.serializer(), snapshot)
     }
 
     fun decodeLenient(rawJson: String): AppStateSnapshot {

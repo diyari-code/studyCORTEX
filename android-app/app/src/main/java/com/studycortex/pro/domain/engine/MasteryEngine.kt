@@ -172,7 +172,13 @@ object MasteryEngine {
 
         val updated = computeMetrics(
             syllabus[idx], sData, pData, revInfo, weakTestCount, revUnderstandingOverride, resetMode
-        )
+        ).let { base ->
+            if (resetMode != ResetMode.NONE) {
+                base.copy(lastStudied = recomputeLastStudied(subject, topic, sessions, problems, revisions, tests))
+            } else {
+                base
+            }
+        }
         return syllabus.toMutableList().apply { this[idx] = updated }
     }
 
@@ -275,5 +281,48 @@ object MasteryEngine {
         } else {
             revisions
         }
+    }
+
+    fun recomputeLastStudied(
+        subject: String,
+        topic: String,
+        sessions: List<StudySession>,
+        problems: List<ProblemLog>,
+        revisions: List<RevisionItem>,
+        tests: List<TestRecord>
+    ): String {
+        val tKey = NormalizationEngine.makeTopicKey(subject, topic)
+        val subjLower = NormalizationEngine.normalizeWhitespace(subject).lowercase(Locale.ROOT)
+        val topicLower = NormalizationEngine.normalizeWhitespace(topic).lowercase(Locale.ROOT)
+        val dates = mutableListOf<String>()
+
+        sessions.forEach { s ->
+            if (NormalizationEngine.makeTopicKey(s.subject, s.topic) == tKey) {
+                val d = NormalizationEngine.normalizeDateStr(s.date)
+                if (d.isNotEmpty()) dates.add(d)
+            }
+        }
+        problems.forEach { p ->
+            if (NormalizationEngine.makeTopicKey(p.subject, p.topic) == tKey) {
+                val d = NormalizationEngine.normalizeDateStr(p.date)
+                if (d.isNotEmpty()) dates.add(d)
+            }
+        }
+        revisions.forEach { r ->
+            if (r.status == "COMPLETED" && NormalizationEngine.makeTopicKey(r.subject, r.topic) == tKey) {
+                val d = NormalizationEngine.normalizeDateStr(r.completedDate.ifBlank { r.scheduledDate })
+                if (d.isNotEmpty()) dates.add(d)
+            }
+        }
+        tests.forEach { tst ->
+            if (NormalizationEngine.normalizeWhitespace(tst.subject).lowercase(Locale.ROOT) == subjLower &&
+                tst.weakTopics.isNotBlank() &&
+                NormalizationEngine.normalizeTopicList(tst.weakTopics).any { it.lowercase(Locale.ROOT) == topicLower }
+            ) {
+                val d = NormalizationEngine.normalizeDateStr(tst.date)
+                if (d.isNotEmpty()) dates.add(d)
+            }
+        }
+        return dates.maxOrNull() ?: ""
     }
 }

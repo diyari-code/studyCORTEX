@@ -325,8 +325,14 @@ fun CortexConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var handled by remember(title, message) { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!handled) {
+                handled = true
+                onDismiss()
+            }
+        },
         containerColor = CortexColors.CardBg,
         titleContentColor = CortexColors.Text,
         textContentColor = CortexColors.TextSecondary,
@@ -335,6 +341,8 @@ fun CortexConfirmDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (handled) return@Button
+                    handled = true
                     onDismiss()
                     onConfirm()
                 },
@@ -349,7 +357,11 @@ fun CortexConfirmDialog(
         },
         dismissButton = {
             OutlinedButton(
-                onClick = onDismiss,
+                onClick = {
+                    if (handled) return@OutlinedButton
+                    handled = true
+                    onDismiss()
+                },
                 border = BorderStroke(1.dp, CortexColors.BorderStrong),
                 shape = RoundedCornerShape(10.dp)
             ) {

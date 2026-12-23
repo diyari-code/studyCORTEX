@@ -1,11 +1,13 @@
 package com.studycortex.pro.widget
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.ImageProvider
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -27,10 +29,15 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.studycortex.pro.MainActivity
+import com.studycortex.pro.R
 import com.studycortex.pro.StudyCortexApplication
+import com.studycortex.pro.data.local.StudyCortexDatabase
+import com.studycortex.pro.data.preferences.AppPreferencesDataStore
+import com.studycortex.pro.data.repository.StudyCortexRepository
 import com.studycortex.pro.domain.engine.ExamReadinessEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
+import com.studycortex.pro.domain.model.AppStateSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -39,19 +46,32 @@ import java.time.LocalDate
 class StudyCortexGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val app = context.applicationContext as StudyCortexApplication
         val today = LocalDate.now()
         val todayStr = NormalizationEngine.formatLocalDate(today)
-        val snap = app.repository.getSnapshot()
+        val snap = runCatching {
+            val app = context.applicationContext as? StudyCortexApplication
+            if (app != null) {
+                app.repository.getSnapshot()
+            } else {
+                val repo = StudyCortexRepository(
+                    database = StudyCortexDatabase.getInstance(context),
+                    prefs = AppPreferencesDataStore(context)
+                )
+                repo.getSnapshot()
+            }
+        }.getOrDefault(AppStateSnapshot())
+
         val metrics = ReportAnalyticsEngine.computeHomeMetrics(snap, todayStr)
         val nextExam = ExamReadinessEngine.partitionExams(snap.exams, today).upcoming
             .firstOrNull { !it.invalidDate }
         val examReadiness = nextExam?.let {
             ExamReadinessEngine.computeExamReadiness(it.exam, snap.syllabus, snap)
         }
-        val dueRevs = snap.revisions.count { it.status == "DUE" && it.scheduledDate <= todayStr }
+        val dueRevs = snap.revisions.count {
+            it.status == "DUE" &&
+                (NormalizationEngine.normalizeDateStr(it.scheduledDate).ifEmpty { it.scheduledDate }) <= todayStr
+        }
 
-        val cardBg = ColorProvider(Color(0xFF121926))
         val textPrimary = ColorProvider(Color(0xFFF1F5F9))
         val textMuted = ColorProvider(Color(0xFF94A3B8))
         val accentBlue = ColorProvider(Color(0xFF60A5FA))
@@ -59,11 +79,16 @@ class StudyCortexGlanceWidget : GlanceAppWidget() {
         val accentRed = ColorProvider(Color(0xFFF87171))
 
         provideContent {
+            val baseModifier = GlanceModifier
+                .fillMaxSize()
+                .background(ImageProvider(R.drawable.widget_bg_dark))
+            val styledModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                baseModifier.cornerRadius(16.dp)
+            } else {
+                baseModifier
+            }
             Column(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .background(cardBg)
-                    .cornerRadius(16.dp)
+                modifier = styledModifier
                     .clickable(actionStartActivity<MainActivity>())
                     .padding(14.dp),
                 verticalAlignment = Alignment.Vertical.CenterVertically
@@ -139,7 +164,7 @@ class StudyCortexGlanceWidget : GlanceAppWidget() {
         fun refreshAll(context: Context) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    StudyCortexGlanceWidget().updateAll(context)
+                    StudyCortexGlanceWidget().updateAll(context.applicationContext)
                 } catch (_: Exception) {
                     // Ignore when no widget instance is placed on launcher
                 }

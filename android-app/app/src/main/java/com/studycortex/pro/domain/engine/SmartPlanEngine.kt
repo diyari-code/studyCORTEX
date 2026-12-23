@@ -34,26 +34,31 @@ object SmartPlanEngine {
         val updatedSkipped: SkippedTodayState
     )
 
+    private fun normDate(raw: String): String = NormalizationEngine.normalizeDateStr(raw).ifEmpty { raw.trim() }
+
     fun rolloverMissedPlans(
         state: AppStateSnapshot,
         realToday: String = NormalizationEngine.formatLocalDate()
     ): RolloverResult {
+        val normToday = normDate(realToday)
         val remaining = mutableListOf<PlannedSession>()
         val nextBacklog = state.backlog.toMutableList()
         var changed = false
 
         for (p in state.plannedSessions) {
-            if (p.date.isBlank() || p.date >= realToday) {
-                remaining.add(p)
+            val pDate = normDate(p.date)
+            if (pDate.isBlank() || pDate >= normToday) {
+                if (pDate != p.date) changed = true
+                remaining.add(if (pDate != p.date) p.copy(date = pDate) else p)
                 continue
             }
             val pKey = NormalizationEngine.makeTopicKey(p.subject, p.topic)
             val doneBySession = state.sessions.any {
-                it.date == p.date && NormalizationEngine.makeTopicKey(it.subject, it.topic) == pKey
+                normDate(it.date) == pDate && NormalizationEngine.makeTopicKey(it.subject, it.topic) == pKey
             }
             if (p.status == "COMPLETED" || doneBySession) {
-                if (p.status != "COMPLETED") changed = true
-                remaining.add(p.copy(status = "COMPLETED"))
+                if (p.status != "COMPLETED" || pDate != p.date) changed = true
+                remaining.add(p.copy(date = pDate, status = "COMPLETED"))
             } else {
                 changed = true
                 val existsInBacklog = nextBacklog.any {
@@ -64,7 +69,7 @@ object SmartPlanEngine {
                         0,
                         BacklogItem(
                             id = NormalizationEngine.generateId("b"),
-                            date = p.date,
+                            date = pDate,
                             subject = p.subject,
                             topic = p.topic,
                             category = p.category.ifBlank { NormalizationEngine.inferSubjectCategory(p.subject, state) },
@@ -83,9 +88,15 @@ object SmartPlanEngine {
         selectedDate: String,
         realToday: String = NormalizationEngine.formatLocalDate()
     ): List<DailyPlanItem> {
-        val isRealToday = selectedDate == realToday
-        val todaySessions = state.sessions.filter { it.date == selectedDate }
-        val skippedKeys = if (state.skippedToday.date == selectedDate) state.skippedToday.keys else emptyList()
+        val normSelected = normDate(selectedDate)
+        val normRealToday = normDate(realToday)
+        val isRealToday = normSelected == normRealToday
+        val todaySessions = state.sessions.filter { normDate(it.date) == normSelected }
+        val skippedKeys = if (normDate(state.skippedToday.date) == normSelected) {
+            state.skippedToday.keys
+        } else {
+            emptyList()
+        }
 
         fun isStudiedToday(subj: String, topic: String): Boolean {
             if (subj.isBlank() || topic.isBlank()) return false
@@ -100,7 +111,7 @@ object SmartPlanEngine {
                 return true
             }
             return state.revisions.any {
-                it.status == "COMPLETED" && it.completedDate == selectedDate &&
+                it.status == "COMPLETED" && normDate(it.completedDate) == normSelected &&
                     NormalizationEngine.makeTopicKey(it.subject, it.topic) == target
             }
         }
@@ -112,9 +123,11 @@ object SmartPlanEngine {
 
         val plan = mutableListOf<DailyPlanItem>()
 
-        // 1. Planned tasks for selected date
+        // 1. Planned tasks for selected date — active PLANNED rows always precede COMPLETED rows
+        // so deduplication never hides a newly added task behind an older completed one.
         state.plannedSessions
-            .filter { it.date == selectedDate }
+            .filter { normDate(it.date) == normSelected }
+            .sortedBy { if (it.status == "COMPLETED") 1 else 0 }
             .forEach { p ->
                 if (!isSkippedToday(p.subject, p.topic)) {
                     val cat = p.category.ifBlank { NormalizationEngine.inferSubjectCategory(p.subject, state) }
@@ -128,7 +141,7 @@ object SmartPlanEngine {
                             dur = if (p.dur > 0) p.dur else 45,
                             type = p.type.ifBlank { "PLANNED TASK" },
                             planId = p.id,
-                            completed = p.status == "COMPLETED" || isStudiedToday(p.subject, p.topic)
+                            completed = p.status == "COMPLETED"
                         )
                     )
                 }
@@ -136,11 +149,12 @@ object SmartPlanEngine {
 
         // 2. Due & overdue revisions
         state.revisions.filter { r ->
-            (r.status == "DUE" && r.scheduledDate == selectedDate) ||
-                (r.status == "DUE" && isRealToday && r.scheduledDate <= selectedDate)
+            val sched = normDate(r.scheduledDate)
+            (r.status == "DUE" && sched == normSelected) ||
+                (r.status == "DUE" && isRealToday && sched <= normSelected)
         }.forEach { r ->
             if (!isRevisedToday(r.subject, r.topic) && !isSkippedToday(r.subject, r.topic)) {
-                val revType = if (r.scheduledDate < selectedDate) "OVERDUE REVISION" else "REVISION DUE"
+                val revType = if (normDate(r.scheduledDate) < normSelected) "OVERDUE REVISION" else "REVISION DUE"
                 plan.add(
                     DailyPlanItem(
                         subj = r.subject,
@@ -158,7 +172,8 @@ object SmartPlanEngine {
 
         // 3. Backlog items
         state.backlog.filter { b ->
-            if (isRealToday) (b.date.isBlank() || b.date <= selectedDate) else (b.date == selectedDate)
+            val bDate = normDate(b.date)
+            if (isRealToday) (bDate.isBlank() || bDate <= normSelected) else (bDate == normSelected)
         }.forEach { b ->
             if (!isStudiedToday(b.subject, b.topic) && !isSkippedToday(b.subject, b.topic)) {
                 val cat = b.category.ifBlank { NormalizationEngine.inferSubjectCategory(b.subject, state) }

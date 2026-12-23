@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -70,12 +71,14 @@ fun SessionBottomSheet(
     onSavePlan: (PlannedSession) -> Unit
 ) {
     val edit = sheetState.editingSession
+    val editPlan = sheetState.editingPlan
     val isPlan = sheetState.mode == SessionSheetMode.PLAN
+    val isEditPlan = isPlan && editPlan != null
     val isEdit = sheetState.mode == SessionSheetMode.EDIT && edit != null
     val isComplete = sheetState.mode == SessionSheetMode.COMPLETE
 
     var category by remember(sheetState) {
-        mutableStateOf((edit?.category ?: sheetState.prefillCategory).ifBlank { "SCHOOL" }.uppercase())
+        mutableStateOf((edit?.category ?: editPlan?.category ?: sheetState.prefillCategory).ifBlank { "SCHOOL" }.uppercase())
     }
     val categorySubjects = remember(category, appState) {
         val defaults = NormalizationEngine.SUBJECT_CATEGORIES[category].orEmpty()
@@ -86,13 +89,20 @@ fun SessionBottomSheet(
     }
 
     var subject by remember(sheetState) {
-        val initial = (edit?.subject ?: sheetState.prefillSubject).ifBlank { categorySubjects.firstOrNull() ?: "Mathematics" }
+        val initial = (edit?.subject ?: editPlan?.subject ?: sheetState.prefillSubject)
+            .ifBlank { categorySubjects.firstOrNull() ?: "Mathematics" }
         mutableStateOf(initial)
     }
-    var chapter by remember(sheetState) { mutableStateOf(edit?.chapter ?: sheetState.prefillChapter.ifBlank { "General" }) }
-    var topic by remember(sheetState) { mutableStateOf(edit?.topic ?: sheetState.prefillTopic) }
-    var sessionType by remember(sheetState) { mutableStateOf(edit?.type ?: sheetState.prefillType.ifBlank { "New learning" }) }
-    var plannedMinStr by remember(sheetState) { mutableStateOf((edit?.plannedMin ?: sheetState.prefillDuration).toString()) }
+    var chapter by remember(sheetState) {
+        mutableStateOf(edit?.chapter ?: editPlan?.chapter ?: sheetState.prefillChapter.ifBlank { "General" })
+    }
+    var topic by remember(sheetState) { mutableStateOf(edit?.topic ?: editPlan?.topic ?: sheetState.prefillTopic) }
+    var sessionType by remember(sheetState) {
+        mutableStateOf(edit?.type ?: editPlan?.type ?: sheetState.prefillType.ifBlank { "New learning" })
+    }
+    var plannedMinStr by remember(sheetState) {
+        mutableStateOf((edit?.plannedMin ?: editPlan?.dur ?: sheetState.prefillDuration).toString())
+    }
     var actualMinStr by remember(sheetState) { mutableStateOf((edit?.actualMin ?: sheetState.prefillDuration).toString()) }
     var understanding by remember(sheetState) { mutableIntStateOf(edit?.understanding ?: 4) }
     var qAttemptedStr by remember(sheetState) { mutableStateOf((edit?.qAttempted ?: 0).toString()) }
@@ -113,6 +123,7 @@ fun SessionBottomSheet(
     }
 
     val title = when {
+        isEditPlan -> "Edit Planned Task"
         isPlan -> "Plan Study Task"
         isEdit -> "Edit Study Session"
         isComplete -> "Complete Active Session"
@@ -141,13 +152,14 @@ fun SessionBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
-            Text("Date: $selectedDate", fontSize = 11.5.sp, color = CortexColors.TextMuted)
+            Text("Date: ${edit?.date ?: editPlan?.date ?: selectedDate}", fontSize = 11.5.sp, color = CortexColors.TextMuted)
 
             // Category chips
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -392,15 +404,15 @@ fun SessionBottomSheet(
                         if (isPlan) {
                             onSavePlan(
                                 PlannedSession(
-                                    id = NormalizationEngine.generateId("p"),
-                                    date = selectedDate,
+                                    id = editPlan?.id ?: NormalizationEngine.generateId("plan"),
+                                    date = editPlan?.date ?: selectedDate,
                                     category = category,
                                     subject = subject,
                                     chapter = chapter.trim().ifEmpty { "General" },
                                     topic = cleanTopic,
                                     dur = planned,
                                     type = sessionType,
-                                    status = "PLANNED"
+                                    status = editPlan?.status ?: "PLANNED"
                                 )
                             )
                             return@Button
@@ -440,6 +452,7 @@ fun SessionBottomSheet(
                 ) {
                     Text(
                         text = when {
+                            isEditPlan -> "Save Plan"
                             isPlan -> "Add to Plan"
                             isEdit -> "Save Changes"
                             else -> "Save Session"

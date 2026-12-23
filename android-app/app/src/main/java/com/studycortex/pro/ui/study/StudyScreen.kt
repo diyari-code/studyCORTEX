@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.studycortex.pro.domain.engine.NormalizationEngine
@@ -31,6 +32,7 @@ import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
 import com.studycortex.pro.domain.engine.SmartPlanEngine
 import com.studycortex.pro.domain.model.AppStateSnapshot
 import com.studycortex.pro.domain.model.BacklogItem
+import com.studycortex.pro.domain.model.PlannedSession
 import com.studycortex.pro.domain.model.StudySession
 import com.studycortex.pro.ui.components.CortexCard
 import com.studycortex.pro.ui.components.CortexIconActionButton
@@ -51,21 +53,35 @@ fun StudyScreen(
     onSelectSubTab: (StudySubTab) -> Unit,
     onLogNewSession: () -> Unit,
     onPlanTask: () -> Unit,
+    onStartPlannedTask: (SmartPlanEngine.DailyPlanItem) -> Unit,
+    onEditPlan: (PlannedSession) -> Unit,
+    onDeletePlan: (PlannedSession) -> Unit,
     onEditSession: (StudySession) -> Unit,
     onDeleteSession: (StudySession) -> Unit,
     onStartBacklogNow: (SmartPlanEngine.DailyPlanItem) -> Unit,
     onDismissBacklog: (BacklogItem) -> Unit
 ) {
-    val allocation = remember(appState, selectedDate) {
-        ReportAnalyticsEngine.computeStudyAllocation(appState, selectedDate)
+    val normSelected = remember(selectedDate) {
+        NormalizationEngine.normalizeDateStr(selectedDate).ifEmpty { selectedDate }
     }
-    val daySessions = remember(appState.sessions, selectedDate) {
-        appState.sessions.filter { it.date == selectedDate }.sortedByDescending { it.id }
+    val allocation = remember(appState, normSelected) {
+        ReportAnalyticsEngine.computeStudyAllocation(appState, normSelected)
     }
-    val isRealToday = selectedDate == realTodayStr
-    val visibleBacklog = remember(appState.backlog, selectedDate, isRealToday) {
+    val dayPlans = remember(appState.plannedSessions, normSelected) {
+        appState.plannedSessions
+            .filter { (NormalizationEngine.normalizeDateStr(it.date).ifEmpty { it.date }) == normSelected }
+            .sortedWith(compareBy<PlannedSession> { if (it.status == "COMPLETED") 1 else 0 }.thenByDescending { it.id })
+    }
+    val daySessions = remember(appState.sessions, normSelected) {
+        appState.sessions
+            .filter { (NormalizationEngine.normalizeDateStr(it.date).ifEmpty { it.date }) == normSelected }
+            .sortedByDescending { it.id }
+    }
+    val isRealToday = normSelected == realTodayStr
+    val visibleBacklog = remember(appState.backlog, normSelected, isRealToday) {
         appState.backlog.filter { b ->
-            if (isRealToday) (b.date.isBlank() || b.date <= selectedDate) else b.date == selectedDate
+            val bd = NormalizationEngine.normalizeDateStr(b.date).ifEmpty { b.date }
+            if (isRealToday) (bd.isBlank() || bd <= normSelected) else bd == normSelected
         }
     }
 
@@ -90,7 +106,7 @@ fun StudyScreen(
                             letterSpacing = 0.6.sp
                         )
                         Text(
-                            "Allocation for $selectedDate",
+                            "Allocation for $normSelected",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = CortexColors.Text
@@ -139,18 +155,60 @@ fun StudyScreen(
 
         item(key = "subtab_bar") {
             CortexSegmentedBar(
-                options = listOf("Recent Logs (${daySessions.size})", "Backlog (${visibleBacklog.size})"),
+                options = listOf("Plan & Logs (${dayPlans.size + daySessions.size})", "Backlog (${visibleBacklog.size})"),
                 selectedIndex = if (subTab == StudySubTab.LOGS) 0 else 1,
                 onSelect = { idx -> onSelectSubTab(if (idx == 0) StudySubTab.LOGS else StudySubTab.BACKLOG) }
             )
         }
 
         if (subTab == StudySubTab.LOGS) {
+            if (dayPlans.isNotEmpty()) {
+                item(key = "plans_hdr") {
+                    Text(
+                        "PLANNED TASKS (${dayPlans.count { it.status != "COMPLETED" }} active / ${dayPlans.size} total)",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CortexColors.PrimaryText,
+                        letterSpacing = 0.6.sp
+                    )
+                }
+                items(dayPlans, key = { "plan_study_${it.id}" }) { p ->
+                    PlannedTaskCard(
+                        plan = p,
+                        onStart = {
+                            onStartPlannedTask(
+                                SmartPlanEngine.DailyPlanItem(
+                                    subj = p.subject,
+                                    topic = p.topic,
+                                    chapter = p.chapter.ifBlank { "General" },
+                                    category = p.category.ifBlank { NormalizationEngine.inferSubjectCategory(p.subject, appState) },
+                                    dur = p.dur.coerceAtLeast(1),
+                                    type = p.type.ifBlank { "New learning" },
+                                    planId = p.id
+                                )
+                            )
+                        },
+                        onEdit = { onEditPlan(p) },
+                        onDelete = { onDeletePlan(p) }
+                    )
+                }
+            }
+
+            item(key = "logs_hdr") {
+                Text(
+                    "RECENT LOGS (${daySessions.size})",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = CortexColors.TextMuted,
+                    letterSpacing = 0.6.sp
+                )
+            }
+
             if (daySessions.isEmpty()) {
                 item(key = "logs_empty") {
                     CortexCard(bg = CortexColors.BgSubtle) {
                         Text(
-                            "No study sessions logged on $selectedDate yet.",
+                            "No study sessions logged on $normSelected yet.",
                             fontSize = 12.5.sp,
                             color = CortexColors.TextMuted
                         )
@@ -170,7 +228,7 @@ fun StudyScreen(
                 item(key = "backlog_empty") {
                     CortexCard(bg = CortexColors.BgSubtle) {
                         Text(
-                            "No backlog items pending for $selectedDate. Missed planned tasks roll over here automatically.",
+                            "No backlog items pending for $normSelected. Missed planned tasks roll over here automatically.",
                             fontSize = 12.5.sp,
                             color = CortexColors.TextMuted
                         )
@@ -195,6 +253,59 @@ fun StudyScreen(
                         },
                         onDismiss = { onDismissBacklog(b) }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlannedTaskCard(
+    plan: PlannedSession,
+    onStart: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isDone = plan.status == "COMPLETED"
+    CortexCard(
+        border = if (isDone) CortexColors.SuccessBorder else CortexColors.PrimaryBorder,
+        padding = PaddingValues(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CortexTag(plan.subject, categoryTagStyle(plan.category))
+                    CortexTag(if (isDone) "COMPLETED" else plan.type, if (isDone) TagStyle.SUCCESS else TagStyle.PRIMARY)
+                }
+                Text(
+                    plan.topic,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDone) CortexColors.TextMuted else CortexColors.Text,
+                    textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
+                )
+                Text("${plan.dur}m planned • ${plan.chapter.ifBlank { "General" }}", fontSize = 11.sp, color = CortexColors.TextMuted)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!isDone) {
+                    Button(
+                        onClick = onStart,
+                        colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Start", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CortexIconActionButton(isDanger = false, contentDescription = "Edit planned task", onClick = onEdit)
+                    CortexIconActionButton(isDanger = true, contentDescription = "Delete planned task", onClick = onDelete)
                 }
             }
         }

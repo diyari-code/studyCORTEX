@@ -9,6 +9,10 @@ import androidx.lifecycle.viewModelScope
 import com.studycortex.pro.StudyCortexApplication
 import com.studycortex.pro.data.backup.RestorePointInfo
 import com.studycortex.pro.data.preferences.ReminderPreferences
+import com.studycortex.pro.data.update.AppUpdateManager
+import com.studycortex.pro.data.update.ReleaseCheckOutcome
+import com.studycortex.pro.data.update.ReleaseInfo
+import com.studycortex.pro.data.update.UpdateUiState
 import com.studycortex.pro.worker.DailyReminderWorker
 import com.studycortex.pro.domain.engine.ExamReadinessEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
@@ -26,6 +30,8 @@ import com.studycortex.pro.domain.model.RevisionItem
 import com.studycortex.pro.domain.model.StudySession
 import com.studycortex.pro.domain.model.TestRecord
 import com.studycortex.pro.service.StudyTimerForegroundService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,6 +57,7 @@ enum class SessionSheetMode { DEFAULT, PLAN, COMPLETE, EDIT }
 data class SessionSheetState(
     val mode: SessionSheetMode,
     val editingSession: StudySession? = null,
+    val editingPlan: PlannedSession? = null,
     val prefillSubject: String = "",
     val prefillTopic: String = "",
     val prefillChapter: String = "General",
@@ -185,27 +192,31 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _isAppForeground = MutableStateFlow(true)
 
+    private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+    private var updateDownloadJob: Job? = null
+
     val appState: StateFlow<AppStateSnapshot> = repository.stateFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         AppStateSnapshot()
     )
 
     val activeSession: StateFlow<ActiveStudySessionState?> = prefs.activeSessionFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         null
     )
 
     val selectedHomeExamId: StateFlow<String> = prefs.selectedHomeExamIdFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         ""
     )
 
     val reminderPrefs: StateFlow<ReminderPreferences> = prefs.reminderPrefsFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         ReminderPreferences()
     )
 
@@ -215,7 +226,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         prefs.safBackupFolderUriFlow
     ) { cp, ext, uri ->
         VaultUiMeta(cp, ext, uri)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultUiMeta())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, VaultUiMeta())
 
     private val _liveElapsedSeconds = MutableStateFlow(0L)
     val liveElapsedSeconds: StateFlow<Long> = _liveElapsedSeconds.asStateFlow()
@@ -224,7 +235,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         appState, _selectedDate, _realToday
     ) { state, sel, today ->
         NormalizationEngine.buildOrderedHeaderDates(state, sel, today)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val homeMetrics: StateFlow<ReportAnalyticsEngine.HomeMetrics> = combine(
         appState, _selectedDate
@@ -232,7 +243,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         ReportAnalyticsEngine.computeHomeMetrics(state, sel)
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         ReportAnalyticsEngine.HomeMetrics(0, 270, 0, null, 0.0, 0, 0, 0, 0)
     )
 
@@ -240,7 +251,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         appState, _selectedDate, _realToday
     ) { state, sel, today ->
         SmartPlanEngine.buildDailyPlan(state, sel, NormalizationEngine.formatLocalDate(today))
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val examPartition: StateFlow<ExamReadinessEngine.ExamPartition> = combine(
         appState, _realToday
@@ -248,7 +259,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         ExamReadinessEngine.partitionExams(state.exams, today)
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         ExamReadinessEngine.ExamPartition(emptyList(), emptyList())
     )
 
@@ -279,6 +290,11 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             if (active != null) {
                 refreshElapsedNow(active)
                 StudyTimerForegroundService.sync(app)
+            }
+            AppUpdateManager.cleanupStaleApks(app)
+            val now = System.currentTimeMillis()
+            if (now - prefs.getLastUpdateCheckMs() >= AppUpdateManager.AUTO_CHECK_INTERVAL_MS) {
+                checkForUpdates(silent = true)
             }
         }
 
@@ -318,6 +334,12 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         if (foreground) {
             onResumeDateCheck()
             activeSession.value?.let { refreshElapsedNow(it) }
+            val uState = _updateUiState.value
+            if (uState is UpdateUiState.ReadyToInstall && uState.needsInstallPermission) {
+                if (AppUpdateManager.canInstallPackages(app)) {
+                    _updateUiState.value = uState.copy(needsInstallPermission = false)
+                }
+            }
         }
     }
 
@@ -410,6 +432,19 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             prefillCategory = session.category,
             prefillDuration = session.actualMin,
             prefillType = session.type
+        )
+    }
+
+    fun openEditPlanSheet(plan: PlannedSession) {
+        _sessionSheet.value = SessionSheetState(
+            mode = SessionSheetMode.PLAN,
+            editingPlan = plan,
+            prefillSubject = plan.subject,
+            prefillTopic = plan.topic,
+            prefillChapter = plan.chapter,
+            prefillCategory = plan.category,
+            prefillDuration = plan.dur,
+            prefillType = plan.type
         )
     }
 
@@ -609,6 +644,27 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun deletePlannedSession(plan: PlannedSession) {
+        deletePlannedSessionById(plan.id, "${plan.subject} — ${plan.topic}")
+    }
+
+    fun deletePlannedSessionById(planId: String, label: String) {
+        showConfirm(
+            title = "Delete Planned Task?",
+            message = "Delete \"$label\" from your plan?",
+            confirmLabel = "Delete",
+            isDestructive = true
+        ) {
+            viewModelScope.launch {
+                val stoppedActive = repository.deletePlannedSession(planId)
+                if (stoppedActive) {
+                    _liveElapsedSeconds.value = 0L
+                    StudyTimerForegroundService.stop(app)
+                }
+            }
+        }
+    }
+
     fun deleteSession(session: StudySession) {
         showConfirm(
             title = "Delete Study Session?",
@@ -651,6 +707,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                 val key = NormalizationEngine.makeTopicKey(item.subj, item.topic)
                 repository.skipPlanItem(item, _selectedDate.value)
                 if (active != null && NormalizationEngine.makeTopicKey(active.subj, active.topic) == key) {
+                    _liveElapsedSeconds.value = 0L
                     StudyTimerForegroundService.stop(app)
                 }
             }
@@ -664,7 +721,13 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             confirmLabel = "Dismiss",
             isDestructive = true
         ) {
-            viewModelScope.launch { repository.dismissBacklogItem(id) }
+            viewModelScope.launch {
+                val stoppedActive = repository.dismissBacklogItem(id)
+                if (stoppedActive) {
+                    _liveElapsedSeconds.value = 0L
+                    StudyTimerForegroundService.stop(app)
+                }
+            }
         }
     }
 
@@ -703,7 +766,12 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             confirmLabel = "Delete",
             isDestructive = true
         ) {
-            viewModelScope.launch { repository.deleteRevision(item.id) }
+            viewModelScope.launch {
+                repository.deleteRevision(item.id)
+                if (_revEvalTarget.value?.id == item.id) {
+                    _revEvalTarget.value = null
+                }
+            }
         }
     }
 
@@ -735,7 +803,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteExam(exam: ExamItem) {
-        showConfirm("Delete Exam?", "Delete upcoming exam \"${exam.name}\" (${exam.date})?", "Delete", isDestructive = true) {
+        showConfirm("Delete Exam?", "Delete exam \"${exam.name}\" (${exam.date})?", "Delete", isDestructive = true) {
             viewModelScope.launch { repository.deleteExam(exam.id) }
         }
     }
@@ -937,6 +1005,87 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                     showAlert("System Reset", "All local StudyCORTEX data has been cleared. A pre_reset restore point is available in Settings.")
                 }
             }
+        }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        val cur = _updateUiState.value
+        if (cur is UpdateUiState.Checking || cur is UpdateUiState.Downloading) return
+        if (!silent) {
+            _updateUiState.value = UpdateUiState.Checking
+        }
+        viewModelScope.launch {
+            val outcome = AppUpdateManager.checkLatestRelease()
+            val now = System.currentTimeMillis()
+            if (outcome !is ReleaseCheckOutcome.Failed) {
+                prefs.setLastUpdateCheckMs(now)
+            }
+            when (outcome) {
+                is ReleaseCheckOutcome.UpdateAvailable -> {
+                    _updateUiState.value = UpdateUiState.Available(outcome.release)
+                }
+                is ReleaseCheckOutcome.UpToDate -> {
+                    if (!silent) {
+                        _updateUiState.value = UpdateUiState.UpToDate(now)
+                    } else if (_updateUiState.value is UpdateUiState.Available) {
+                        _updateUiState.value = UpdateUiState.Idle
+                    }
+                }
+                is ReleaseCheckOutcome.Failed -> {
+                    if (!silent) {
+                        _updateUiState.value = UpdateUiState.Error(outcome.message, outcome.fallbackUrl)
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate(release: ReleaseInfo) {
+        if (_updateUiState.value is UpdateUiState.Downloading) return
+        updateDownloadJob?.cancel()
+        _updateUiState.value = UpdateUiState.Downloading(release, 0)
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                val res = AppUpdateManager.downloadAndVerifyApk(app, release) { pct ->
+                    if (_updateUiState.value is UpdateUiState.Downloading) {
+                        _updateUiState.value = UpdateUiState.Downloading(release, pct)
+                    }
+                }
+                res.onSuccess { apkFile ->
+                    val needsPerm = !AppUpdateManager.canInstallPackages(app)
+                    _updateUiState.value = UpdateUiState.ReadyToInstall(release, apkFile, needsPerm)
+                }.onFailure { err ->
+                    _updateUiState.value = UpdateUiState.Error(
+                        err.message ?: "Failed to download update APK.",
+                        release.htmlUrl
+                    )
+                }
+            } catch (_: CancellationException) {
+                _updateUiState.value = UpdateUiState.Available(release)
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+    }
+
+    fun launchInstallOrPermission(onLaunchIntent: (Intent) -> Unit) {
+        val st = _updateUiState.value as? UpdateUiState.ReadyToInstall ?: return
+        if (!AppUpdateManager.canInstallPackages(app)) {
+            _updateUiState.value = st.copy(needsInstallPermission = true)
+            try {
+                onLaunchIntent(AppUpdateManager.buildAllowUnknownSourcesIntent(app))
+            } catch (_: Exception) {
+                showAlert("Permission Required", "Enable \"Install unknown apps\" for StudyCORTEX Pro in Android Settings, then return and tap Install Update.")
+            }
+            return
+        }
+        try {
+            onLaunchIntent(AppUpdateManager.buildInstallApkIntent(app, st.apkFile))
+        } catch (e: Exception) {
+            showAlert("Install Failed", e.message ?: "Could not launch Android installer. You can download the APK from GitHub Releases.")
         }
     }
 

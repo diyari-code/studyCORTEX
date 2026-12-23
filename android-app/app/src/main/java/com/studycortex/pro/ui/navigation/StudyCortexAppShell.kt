@@ -2,9 +2,11 @@ package com.studycortex.pro.ui.navigation
 
 import android.app.DatePickerDialog
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.studycortex.pro.data.update.UpdateUiState
 import com.studycortex.pro.ui.settings.SettingsBackupSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -131,6 +133,7 @@ fun StudyCortexAppShell(
     val vaultMeta by vm.vaultMeta.collectAsState()
     val reminderPrefs by vm.reminderPrefs.collectAsState()
     val restorePoints by vm.restorePoints.collectAsState()
+    val updateUiState by vm.updateUiState.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
     val alertState by vm.alertState.collectAsState()
@@ -198,8 +201,13 @@ fun StudyCortexAppShell(
         ).show()
     }
 
+    val hasUpdateBadge = updateUiState is UpdateUiState.Available ||
+        updateUiState is UpdateUiState.Downloading ||
+        updateUiState is UpdateUiState.ReadyToInstall
+
     Scaffold(
         containerColor = CortexColors.Bg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             StickyAppHeader(
                 selectedDate = selectedDate,
@@ -208,6 +216,7 @@ fun StudyCortexAppShell(
                 activeSessionPaused = activeSession?.isPaused == true,
                 liveElapsedSeconds = liveElapsed,
                 hasAlertDot = hasAlertDot,
+                hasUpdateBadge = hasUpdateBadge,
                 onSelectDate = vm::selectDate,
                 onOpenDatePicker = showDatePicker,
                 onOpenSearch = vm::openSearch,
@@ -282,6 +291,9 @@ fun StudyCortexAppShell(
                     onPlanTask = { vm.openNewSessionSheet(SessionSheetMode.PLAN) },
                     onGeneratePlan = vm::generateSmartPlan,
                     onSkipPlanItem = vm::skipPlanItem,
+                    onDeletePlanItem = { item ->
+                        item.planId?.let { pid -> vm.deletePlannedSessionById(pid, "${item.subj} — ${item.topic}") }
+                    },
                     onStartTimer = { item ->
                         onRequestNotificationPermission()
                         vm.startStudyTimer(item)
@@ -297,6 +309,12 @@ fun StudyCortexAppShell(
                     onSelectSubTab = vm::selectStudySubTab,
                     onLogNewSession = { vm.openNewSessionSheet(SessionSheetMode.DEFAULT) },
                     onPlanTask = { vm.openNewSessionSheet(SessionSheetMode.PLAN) },
+                    onStartPlannedTask = { item ->
+                        onRequestNotificationPermission()
+                        vm.startStudyTimer(item)
+                    },
+                    onEditPlan = vm::openEditPlanSheet,
+                    onDeletePlan = vm::deletePlannedSession,
                     onEditSession = vm::openEditSessionSheet,
                     onDeleteSession = vm::deleteSession,
                     onStartBacklogNow = { item ->
@@ -458,6 +476,22 @@ fun StudyCortexAppShell(
             vaultMeta = vaultMeta,
             reminderPrefs = reminderPrefs,
             restorePoints = restorePoints,
+            updateUiState = updateUiState,
+            onCheckForUpdates = { vm.checkForUpdates(silent = false) },
+            onDownloadUpdate = vm::downloadUpdate,
+            onCancelDownload = vm::cancelUpdateDownload,
+            onInstallUpdate = {
+                vm.launchInstallOrPermission { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            onOpenUrl = { url ->
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    vm.showAlert("Unable to Open Link", url)
+                }
+            },
             onRefreshRestorePoints = vm::refreshRestorePoints,
             onSaveDailyGoal = vm::saveDailyGoal,
             onPickSafFolder = { safFolderLauncher.launch(null) },
@@ -516,6 +550,7 @@ private fun StickyAppHeader(
     activeSessionPaused: Boolean,
     liveElapsedSeconds: Long,
     hasAlertDot: Boolean,
+    hasUpdateBadge: Boolean,
     onSelectDate: (String) -> Unit,
     onOpenDatePicker: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -574,8 +609,20 @@ private fun StickyAppHeader(
                         )
                     }
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings & Backup", tint = CortexColors.TextSecondary, modifier = Modifier.size(20.dp))
+                Box {
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings & Backup", tint = CortexColors.TextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    if (hasUpdateBadge) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-7).dp, y = 7.dp)
+                                .clip(CircleShape)
+                                .background(CortexColors.Success)
+                        )
+                    }
                 }
             }
         }

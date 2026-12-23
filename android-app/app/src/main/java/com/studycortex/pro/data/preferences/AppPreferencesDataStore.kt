@@ -14,7 +14,6 @@ import com.studycortex.pro.domain.model.SkippedTodayState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.studyCortexDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -43,6 +42,7 @@ class AppPreferencesDataStore(private val context: Context) {
         val LAST_VAULT_CHECKPOINT_MS = longPreferencesKey("last_vault_checkpoint_ms")
         val LAST_EXTERNAL_BACKUP_MS = longPreferencesKey("last_external_backup_ms")
         val LAST_OPEN_DATE = stringPreferencesKey("last_open_date")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
     }
 
     val dailyGoalMinutesFlow: Flow<Int> = context.studyCortexDataStore.data.map { prefs ->
@@ -51,13 +51,13 @@ class AppPreferencesDataStore(private val context: Context) {
 
     val skippedTodayFlow: Flow<SkippedTodayState> = context.studyCortexDataStore.data.map { prefs ->
         val raw = prefs[Keys.SKIPPED_TODAY_JSON] ?: return@map SkippedTodayState()
-        try { json.decodeFromString<SkippedTodayState>(raw) } catch (_: Exception) { SkippedTodayState() }
+        try { json.decodeFromString(SkippedTodayState.serializer(), raw) } catch (_: Exception) { SkippedTodayState() }
     }
 
     val activeSessionFlow: Flow<ActiveStudySessionState?> = context.studyCortexDataStore.data.map { prefs ->
         val raw = prefs[Keys.ACTIVE_SESSION_JSON] ?: return@map null
         if (raw.isBlank()) return@map null
-        try { json.decodeFromString<ActiveStudySessionState>(raw) } catch (_: Exception) { null }
+        try { json.decodeFromString(ActiveStudySessionState.serializer(), raw) } catch (_: Exception) { null }
     }
 
     val selectedHomeExamIdFlow: Flow<String> = context.studyCortexDataStore.data.map { prefs ->
@@ -87,22 +87,26 @@ class AppPreferencesDataStore(private val context: Context) {
     suspend fun getDailyGoalMinutes(): Int = dailyGoalMinutesFlow.first()
     suspend fun getSkippedToday(): SkippedTodayState = skippedTodayFlow.first()
     suspend fun getActiveSession(): ActiveStudySessionState? = activeSessionFlow.first()
+    suspend fun getSelectedHomeExamId(): String = selectedHomeExamIdFlow.first()
     suspend fun getSafBackupFolderUri(): String? = safBackupFolderUriFlow.first()
     suspend fun getReminderPrefs(): ReminderPreferences = reminderPrefsFlow.first()
     suspend fun getLastOpenDate(): String = context.studyCortexDataStore.data.first()[Keys.LAST_OPEN_DATE] ?: ""
+    suspend fun getLastUpdateCheckMs(): Long = context.studyCortexDataStore.data.first()[Keys.LAST_UPDATE_CHECK_MS] ?: 0L
 
     suspend fun setDailyGoalMinutes(minutes: Int) {
         context.studyCortexDataStore.edit { it[Keys.DAILY_GOAL_MINUTES] = minutes.coerceIn(15, 1440) }
     }
 
     suspend fun setSkippedToday(state: SkippedTodayState) {
-        context.studyCortexDataStore.edit { it[Keys.SKIPPED_TODAY_JSON] = json.encodeToString(state) }
+        context.studyCortexDataStore.edit {
+            it[Keys.SKIPPED_TODAY_JSON] = json.encodeToString(SkippedTodayState.serializer(), state)
+        }
     }
 
     suspend fun setActiveSession(session: ActiveStudySessionState?) {
         context.studyCortexDataStore.edit {
             if (session == null) it.remove(Keys.ACTIVE_SESSION_JSON)
-            else it[Keys.ACTIVE_SESSION_JSON] = json.encodeToString(session)
+            else it[Keys.ACTIVE_SESSION_JSON] = json.encodeToString(ActiveStudySessionState.serializer(), session)
         }
     }
 
@@ -135,5 +139,9 @@ class AppPreferencesDataStore(private val context: Context) {
 
     suspend fun setLastOpenDate(isoDate: String) {
         context.studyCortexDataStore.edit { it[Keys.LAST_OPEN_DATE] = isoDate }
+    }
+
+    suspend fun setLastUpdateCheckMs(epochMs: Long) {
+        context.studyCortexDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = epochMs }
     }
 }

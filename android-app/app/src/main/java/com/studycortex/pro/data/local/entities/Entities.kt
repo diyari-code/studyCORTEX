@@ -14,7 +14,8 @@ import com.studycortex.pro.domain.model.RevisionItem
 import com.studycortex.pro.domain.model.StudySession
 import com.studycortex.pro.domain.model.SyllabusTopic
 import com.studycortex.pro.domain.model.TestRecord
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 private val syllabusJsonCodec = Json { ignoreUnknownKeys = true }
@@ -230,11 +231,11 @@ fun TestRecord.toEntity() = TestRecordEntity(id, name, subject, date, maxMarks, 
 fun TestRecordEntity.toDomain() = TestRecord(id, name, subject, date, maxMarks, marksObtained, qAttempted, qCorrect, weakTopics)
 
 fun ExamItem.toEntity() = ExamEntity(
-    id, name, date, subjects, syllabusJsonCodec.encodeToString(syllabus), priority
+    id, name, date, subjects, syllabusJsonCodec.encodeToString(ListSerializer(String.serializer()), syllabus), priority
 )
 fun ExamEntity.toDomain(): ExamItem {
     val parsedSyllabus = try {
-        syllabusJsonCodec.decodeFromString<List<String>>(syllabusJson)
+        syllabusJsonCodec.decodeFromString(ListSerializer(String.serializer()), syllabusJson)
     } catch (_: Exception) {
         syllabusJson.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     }

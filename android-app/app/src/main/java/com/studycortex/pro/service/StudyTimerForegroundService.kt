@@ -97,7 +97,7 @@ class StudyTimerForegroundService : Service() {
         val notification = buildNotification(session, elapsedSec, nowWall)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                Api34Impl.startSpecialUse(this, NOTIF_ID, notification)
             } else {
                 startForeground(NOTIF_ID, notification)
             }
@@ -194,6 +194,13 @@ class StudyTimerForegroundService : Service() {
         super.onDestroy()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private object Api34Impl {
+        fun startSpecialUse(service: Service, id: Int, notification: Notification) {
+            service.startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
+    }
+
     companion object {
         const val CHANNEL_ID = "studycortex_active_timer"
         const val NOTIF_ID = 4201
@@ -215,7 +222,7 @@ class StudyTimerForegroundService : Service() {
                 val intent = Intent(context, StudyTimerForegroundService::class.java).apply {
                     action = ACTION_SYNC
                 }
-                context.startForegroundService(intent)
+                androidx.core.content.ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
                 // UI/DataStore timer keeps working even if OS blocks background FGS start
             }

@@ -53,6 +53,7 @@ import com.studycortex.pro.domain.model.AppStateSnapshot
 import com.studycortex.pro.domain.model.ExamItem
 import com.studycortex.pro.domain.model.RevisionItem
 import com.studycortex.pro.ui.components.CortexCard
+import com.studycortex.pro.ui.components.CortexIconActionButton
 import com.studycortex.pro.ui.components.CortexProgressBar
 import com.studycortex.pro.ui.components.CortexTag
 import com.studycortex.pro.ui.components.TagStyle
@@ -82,6 +83,7 @@ fun HomeScreen(
     onPlanTask: () -> Unit,
     onGeneratePlan: () -> Unit,
     onSkipPlanItem: (SmartPlanEngine.DailyPlanItem) -> Unit,
+    onDeletePlanItem: (SmartPlanEngine.DailyPlanItem) -> Unit,
     onStartTimer: (SmartPlanEngine.DailyPlanItem) -> Unit,
     onOpenRevisionRecall: (RevisionItem) -> Unit,
     onNewLearningSession: () -> Unit
@@ -193,6 +195,7 @@ fun HomeScreen(
                 PlanItemCard(
                     item = item,
                     onSkip = { onSkipPlanItem(item) },
+                    onDelete = if (item.planId != null) { { onDeletePlanItem(item) } } else null,
                     onStart = {
                         if (item.revId != null) {
                             val revObj = appState.revisions.firstOrNull { it.id == item.revId }
@@ -386,6 +389,7 @@ private fun ActiveTimerConsole(
 private fun PlanItemCard(
     item: SmartPlanEngine.DailyPlanItem,
     onSkip: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onStart: () -> Unit
 ) {
     val isRev = item.revId != null
@@ -439,14 +443,31 @@ private fun PlanItemCard(
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                    Text(
-                        text = "Skip",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CortexColors.TextMuted,
-                        modifier = Modifier.clickable(onClick = onSkip).padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Skip",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CortexColors.TextMuted,
+                            modifier = Modifier.clickable(onClick = onSkip).padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                        if (onDelete != null) {
+                            CortexIconActionButton(
+                                isDanger = true,
+                                contentDescription = "Delete planned task",
+                                onClick = onDelete,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
                 }
+            } else if (onDelete != null) {
+                Spacer(Modifier.width(8.dp))
+                CortexIconActionButton(
+                    isDanger = true,
+                    contentDescription = "Delete completed planned task",
+                    onClick = onDelete
+                )
             }
         }
     }
