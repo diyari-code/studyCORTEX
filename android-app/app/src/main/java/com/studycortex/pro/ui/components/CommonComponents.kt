@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -231,31 +236,49 @@ fun CortexDropdownSelector(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var anchorWidthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
     Box(modifier = modifier) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { anchorWidthPx = it.size.width }
                 .clip(RoundedCornerShape(10.dp))
                 .background(CortexColors.BgSubtle)
                 .border(1.dp, CortexColors.BorderStrong, RoundedCornerShape(10.dp))
                 .clickable { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 9.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, fontSize = 10.sp, color = CortexColors.TextMuted, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = selected.ifBlank { "Select..." },
-                fontSize = 13.5.sp,
-                color = CortexColors.Text,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, fontSize = 10.sp, color = CortexColors.TextMuted, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = selected.ifBlank { "Select..." },
+                    fontSize = 13.5.sp,
+                    color = CortexColors.Text,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = CortexColors.TextMuted,
+                modifier = Modifier.size(18.dp)
             )
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = CortexColors.CardBg
+            containerColor = CortexColors.CardBg,
+            modifier = if (anchorWidthPx > 0) {
+                Modifier.widthIn(min = with(density) { anchorWidthPx.toDp() })
+            } else {
+                Modifier
+            }
         ) {
             options.forEach { opt ->
                 DropdownMenuItem(
@@ -276,6 +299,7 @@ fun TopicChipPicker(
     title: String,
     candidates: List<String>,
     selectedLowerSet: Set<String>,
+    maxItems: Int = 24,
     onToggle: (String) -> Unit
 ) {
     if (candidates.isEmpty()) return
@@ -294,7 +318,7 @@ fun TopicChipPicker(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            candidates.take(16).forEach { topic ->
+            candidates.take(maxItems.coerceAtLeast(1)).forEach { topic ->
                 val isSelected = topic.lowercase() in selectedLowerSet
                 Box(
                     modifier = Modifier

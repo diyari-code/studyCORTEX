@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -152,6 +153,7 @@ fun ProblemBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,
@@ -289,6 +291,7 @@ fun ExamBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,
@@ -309,7 +312,7 @@ fun ExamBottomSheet(
             DatePickerField("EXAM DATE *", dateIso) { dateIso = it; errorMsg = "" }
             CortexDropdownSelector("PRIORITY", listOf("High", "Medium", "Low"), priority, onSelect = { priority = it })
             CortexOutlinedField(subjectsText, { subjectsText = it }, "Subjects (comma separated)", "e.g., Physics, Chemistry")
-            TopicChipPicker("QUICK PICK SUBJECTS", knownSubjects, selectedSubjLower) { picked ->
+            TopicChipPicker("QUICK PICK SUBJECTS", knownSubjects, selectedSubjLower, maxItems = knownSubjects.size) { picked ->
                 val cur = NormalizationEngine.normalizeTopicList(subjectsText).toMutableList()
                 val idx = cur.indexOfFirst { it.equals(picked, ignoreCase = true) }
                 if (idx >= 0) cur.removeAt(idx) else cur.add(picked)
@@ -414,6 +417,7 @@ fun TestBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,
@@ -623,6 +627,7 @@ fun MistakeBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,
@@ -699,6 +704,7 @@ fun DoubtBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,

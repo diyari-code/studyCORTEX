@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -134,6 +135,7 @@ fun SessionBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CortexColors.CardBg,
         contentColor = CortexColors.Text,
@@ -178,7 +180,11 @@ fun SessionBottomSheet(
                             .border(1.dp, if (active) accent.copy(alpha = 0.55f) else CortexColors.Border, RoundedCornerShape(9.dp))
                             .clickable {
                                 category = cat
-                                val nextList = NormalizationEngine.SUBJECT_CATEGORIES[cat].orEmpty()
+                                val defaults = NormalizationEngine.SUBJECT_CATEGORIES[cat].orEmpty()
+                                val extra = NormalizationEngine.getKnownSubjects(appState).filter { subj ->
+                                    NormalizationEngine.inferSubjectCategory(subj, appState) == cat
+                                }
+                                val nextList = (defaults + extra).distinctBy { it.lowercase() }
                                 if (nextList.isNotEmpty() && nextList.none { it.equals(subject, ignoreCase = true) }) {
                                     subject = nextList.first()
                                 }

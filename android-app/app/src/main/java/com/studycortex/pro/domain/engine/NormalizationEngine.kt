@@ -16,7 +16,7 @@ object NormalizationEngine {
         ),
         "OLYMPIAD" to listOf("IOQM", "NSEJS", "NSMC"),
         "FOUNDATION" to listOf(
-            "Foundation Physics", "Foundation Chemistry", "Foundation Biology"
+            "Foundation Mathematics", "Foundation Physics", "Foundation Chemistry", "Foundation Biology"
         )
     )
 
@@ -167,7 +167,9 @@ object NormalizationEngine {
         if (SUBJECT_CATEGORIES["OLYMPIAD"].orEmpty().any { it.lowercase(Locale.ROOT) == cleanLower }) {
             return "OLYMPIAD"
         }
-        if (SUBJECT_CATEGORIES["FOUNDATION"].orEmpty().any { it.lowercase(Locale.ROOT) == cleanLower }) {
+        if (SUBJECT_CATEGORIES["FOUNDATION"].orEmpty().any { it.lowercase(Locale.ROOT) == cleanLower } ||
+            cleanLower.startsWith("foundation ")
+        ) {
             return "FOUNDATION"
         }
         return "SCHOOL"
