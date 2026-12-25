@@ -43,6 +43,10 @@ class AppPreferencesDataStore(private val context: Context) {
         val LAST_EXTERNAL_BACKUP_MS = longPreferencesKey("last_external_backup_ms")
         val LAST_OPEN_DATE = stringPreferencesKey("last_open_date")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val CACHED_RELEASE_ETAG = stringPreferencesKey("cached_release_etag")
+        val CACHED_RELEASE_JSON = stringPreferencesKey("cached_release_json")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
     }
 
     val dailyGoalMinutesFlow: Flow<Int> = context.studyCortexDataStore.data.map { prefs ->
@@ -84,6 +88,14 @@ class AppPreferencesDataStore(private val context: Context) {
         prefs[Keys.LAST_EXTERNAL_BACKUP_MS] ?: 0L
     }
 
+    val autoCheckUpdatesFlow: Flow<Boolean> = context.studyCortexDataStore.data.map { prefs ->
+        prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+    }
+
+    val skippedUpdateTagFlow: Flow<String> = context.studyCortexDataStore.data.map { prefs ->
+        prefs[Keys.SKIPPED_UPDATE_TAG] ?: ""
+    }
+
     suspend fun getDailyGoalMinutes(): Int = dailyGoalMinutesFlow.first()
     suspend fun getSkippedToday(): SkippedTodayState = skippedTodayFlow.first()
     suspend fun getActiveSession(): ActiveStudySessionState? = activeSessionFlow.first()
@@ -92,6 +104,10 @@ class AppPreferencesDataStore(private val context: Context) {
     suspend fun getReminderPrefs(): ReminderPreferences = reminderPrefsFlow.first()
     suspend fun getLastOpenDate(): String = context.studyCortexDataStore.data.first()[Keys.LAST_OPEN_DATE] ?: ""
     suspend fun getLastUpdateCheckMs(): Long = context.studyCortexDataStore.data.first()[Keys.LAST_UPDATE_CHECK_MS] ?: 0L
+    suspend fun getAutoCheckUpdates(): Boolean = autoCheckUpdatesFlow.first()
+    suspend fun getCachedReleaseEtag(): String? = context.studyCortexDataStore.data.first()[Keys.CACHED_RELEASE_ETAG]?.takeIf { it.isNotBlank() }
+    suspend fun getCachedReleaseJson(): String? = context.studyCortexDataStore.data.first()[Keys.CACHED_RELEASE_JSON]?.takeIf { it.isNotBlank() }
+    suspend fun getSkippedUpdateTag(): String = skippedUpdateTagFlow.first()
 
     suspend fun setDailyGoalMinutes(minutes: Int) {
         context.studyCortexDataStore.edit { it[Keys.DAILY_GOAL_MINUTES] = minutes.coerceIn(15, 1440) }
@@ -143,5 +159,25 @@ class AppPreferencesDataStore(private val context: Context) {
 
     suspend fun setLastUpdateCheckMs(epochMs: Long) {
         context.studyCortexDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = epochMs }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.studyCortexDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setCachedRelease(etag: String?, jsonPayload: String?) {
+        context.studyCortexDataStore.edit {
+            if (etag.isNullOrBlank()) it.remove(Keys.CACHED_RELEASE_ETAG)
+            else it[Keys.CACHED_RELEASE_ETAG] = etag
+            if (jsonPayload.isNullOrBlank()) it.remove(Keys.CACHED_RELEASE_JSON)
+            else it[Keys.CACHED_RELEASE_JSON] = jsonPayload
+        }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String?) {
+        context.studyCortexDataStore.edit {
+            if (tag.isNullOrBlank()) it.remove(Keys.SKIPPED_UPDATE_TAG)
+            else it[Keys.SKIPPED_UPDATE_TAG] = tag
+        }
     }
 }

@@ -224,4 +224,86 @@ class BugFixAndUpdateAuditTest {
         val same = AppUpdateManager.parseReleaseJson(sampleJson, "1.1.0")
         assertTrue(same is ReleaseCheckOutcome.UpToDate)
     }
+
+    @Test
+    fun `app update manager parses github expanded_assets html accurately`() {
+        val sampleHtml = """
+            <ul>
+              <li class="Box-row">
+                <a href="/diyari-code/studyCORTEX/releases/download/v1.3.0/StudyCORTEX-Pro-v1.3.0.apk" rel="nofollow">
+                  <span>StudyCORTEX-Pro-v1.3.0.apk</span>
+                </a>
+                <span class="Truncate-text">sha256:9b2c530716920b828a373d282722cbf49bd465ecedfa7062a0804116d2cd4df0</span>
+                <relative-time datetime="2026-12-25T01:15:00Z">2026-12-25</relative-time>
+              </li>
+            </ul>
+        """.trimIndent()
+        val parsed = AppUpdateManager.parseExpandedAssetsHtml(sampleHtml, "v1.3.0")
+        assertTrue(parsed != null)
+        assertEquals("StudyCORTEX-Pro-v1.3.0.apk", parsed!!.apkName)
+        assertEquals(
+            "https://github.com/diyari-code/studyCORTEX/releases/download/v1.3.0/StudyCORTEX-Pro-v1.3.0.apk",
+            parsed.apkDownloadUrl
+        )
+        assertEquals("9b2c530716920b828a373d282722cbf49bd465ecedfa7062a0804116d2cd4df0", parsed.sha256Digest)
+        assertEquals("2026-12-25T01:15:00Z", parsed.publishedAt)
+    }
+
+    @Test
+    fun `app update manager parses releases atom entry and cleans html notes`() {
+        val sampleAtom = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1433159600/v1.3.0</id>
+                <link rel="alternate" type="text/html" href="https://github.com/diyari-code/studyCORTEX/releases/tag/v1.3.0"/>
+                <title>StudyCORTEX Pro v1.3.0 — Auto-Updater Overhaul</title>
+                <content type="html">&lt;h2&gt;StudyCORTEX Pro v1.3.0&lt;/h2&gt;&lt;h3&gt;What&#39;s New &amp;amp; Fixed&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;Dual-source checker:&lt;/strong&gt; API + Web fallback&lt;/li&gt;&lt;li&gt;HTTP Range &lt;code&gt;resume&lt;/code&gt; support&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;How to Update&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Boilerplate&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        assertEquals("v1.3.0", AppUpdateManager.parseLatestTagFromAtom(sampleAtom))
+        val entry = AppUpdateManager.parseAtomEntryForTag(sampleAtom, "v1.3.0")
+        assertTrue(entry != null)
+        assertEquals("StudyCORTEX Pro v1.3.0 — Auto-Updater Overhaul", entry!!.title)
+        val lines = AppUpdateManager.formatReleaseNotes(entry.rawContentHtml)
+        assertTrue(lines.any { it.contains("Dual-source checker: API + Web fallback") })
+        assertTrue(lines.any { it.contains("HTTP Range resume support") })
+        assertFalse(lines.any { it.contains("Boilerplate") })
+    }
+
+    @Test
+    fun `format release notes strips markdown markers and boilerplate section`() {
+        val md = """
+            ## StudyCORTEX Pro v1.3.0
+            ### What's New & Fixed
+            - **Added `Foundation Mathematics`:** Works across all tabs.
+            - Fixed Android 11 status-bar overlap via [Sheet](https://example.com).
+            ### How to Update (Keep 100% of Your Data)
+            - Tap Settings and update.
+        """.trimIndent()
+        val lines = AppUpdateManager.formatReleaseNotes(md)
+        assertEquals(
+            listOf(
+                "Added Foundation Mathematics: Works across all tabs.",
+                "Fixed Android 11 status-bar overlap via Sheet."
+            ),
+            lines
+        )
+    }
+
+    @Test
+    fun `download progress formatters handle mb speed and eta cleanly`() {
+        assertEquals("1.50 MB", com.studycortex.pro.data.update.DownloadProgress.formatMegabytes(1572864L))
+        assertEquals("250 KB/s", com.studycortex.pro.data.update.DownloadProgress.formatSpeed(256000L))
+        assertEquals("1.5 MB/s", com.studycortex.pro.data.update.DownloadProgress.formatSpeed(1572864L))
+        assertEquals("~12s left", com.studycortex.pro.data.update.DownloadProgress.formatEta(12L))
+        assertEquals("~1m 5s left", com.studycortex.pro.data.update.DownloadProgress.formatEta(65L))
+        assertEquals("", com.studycortex.pro.data.update.DownloadProgress.formatEta(null))
+    }
+
+    @Test
+    fun `app update manager detects v130 newer than v120`() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.2.0", "v1.3.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.3.0", "v1.2.0"))
+    }
 }

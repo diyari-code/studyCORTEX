@@ -60,6 +60,10 @@
                 android:resource="@xml/studycortex_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".data.update.UpdateInstallerReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

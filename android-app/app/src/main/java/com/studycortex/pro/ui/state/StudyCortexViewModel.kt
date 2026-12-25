@@ -6,10 +6,12 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.studycortex.pro.BuildConfig
 import com.studycortex.pro.StudyCortexApplication
 import com.studycortex.pro.data.backup.RestorePointInfo
 import com.studycortex.pro.data.preferences.ReminderPreferences
 import com.studycortex.pro.data.update.AppUpdateManager
+import com.studycortex.pro.data.update.InstallerEvent
 import com.studycortex.pro.data.update.ReleaseCheckOutcome
 import com.studycortex.pro.data.update.ReleaseInfo
 import com.studycortex.pro.data.update.UpdateUiState
@@ -31,6 +33,7 @@ import com.studycortex.pro.domain.model.StudySession
 import com.studycortex.pro.domain.model.TestRecord
 import com.studycortex.pro.service.StudyTimerForegroundService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +44,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.FileInputStream
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -194,7 +199,22 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+    private val _dismissedBannerTag = MutableStateFlow("")
+    val dismissedBannerTag: StateFlow<String> = _dismissedBannerTag.asStateFlow()
     private var updateDownloadJob: Job? = null
+    private var pendingAutoInstallAfterPermission = false
+
+    val autoCheckUpdates: StateFlow<Boolean> = prefs.autoCheckUpdatesFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        true
+    )
+
+    val skippedUpdateTag: StateFlow<String> = prefs.skippedUpdateTagFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        ""
+    )
 
     val appState: StateFlow<AppStateSnapshot> = repository.stateFlow.stateIn(
         viewModelScope,
@@ -292,9 +312,19 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                 StudyTimerForegroundService.sync(app)
             }
             AppUpdateManager.cleanupStaleApks(app)
+            restoreCachedUpdateStateOffline()
             val now = System.currentTimeMillis()
-            if (now - prefs.getLastUpdateCheckMs() >= AppUpdateManager.AUTO_CHECK_INTERVAL_MS) {
+            if (prefs.getAutoCheckUpdates() &&
+                now - prefs.getLastUpdateCheckMs() >= AppUpdateManager.AUTO_CHECK_INTERVAL_MS
+            ) {
                 checkForUpdates(silent = true)
+            }
+        }
+
+        // Listen for PackageInstaller.Session callbacks
+        viewModelScope.launch {
+            AppUpdateManager.installerEvents.collect { event ->
+                handleInstallerEvent(event)
             }
         }
 
@@ -335,9 +365,22 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             onResumeDateCheck()
             activeSession.value?.let { refreshElapsedNow(it) }
             val uState = _updateUiState.value
-            if (uState is UpdateUiState.ReadyToInstall && uState.needsInstallPermission) {
+            if (pendingAutoInstallAfterPermission && AppUpdateManager.canInstallPackages(app)) {
+                pendingAutoInstallAfterPermission = false
+                if (uState is UpdateUiState.ReadyToInstall) {
+                    startPackageInstallerSession(uState.release, uState.apkFile)
+                }
+            } else if (uState is UpdateUiState.ReadyToInstall && uState.needsInstallPermission) {
                 if (AppUpdateManager.canInstallPackages(app)) {
                     _updateUiState.value = uState.copy(needsInstallPermission = false)
+                }
+            }
+            viewModelScope.launch {
+                val now = System.currentTimeMillis()
+                if (prefs.getAutoCheckUpdates() &&
+                    now - prefs.getLastUpdateCheckMs() >= AppUpdateManager.AUTO_CHECK_INTERVAL_MS
+                ) {
+                    checkForUpdates(silent = true)
                 }
             }
         }
@@ -394,7 +437,18 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
     fun openSearch() { _showSearchOverlay.value = true }
     fun closeSearch() { _showSearchOverlay.value = false; _searchQuery.value = "" }
     fun updateSearchQuery(q: String) { _searchQuery.value = q }
-    fun openSettings() { _showSettingsSheet.value = true }
+    fun openSettings() {
+        _showSettingsSheet.value = true
+        viewModelScope.launch {
+            val st = _updateUiState.value
+            val now = System.currentTimeMillis()
+            if ((st is UpdateUiState.Idle || st is UpdateUiState.UpToDate) &&
+                now - prefs.getLastUpdateCheckMs() >= AppUpdateManager.SETTINGS_OPEN_CHECK_INTERVAL_MS
+            ) {
+                checkForUpdates(silent = true)
+            }
+        }
+    }
     fun closeSettings() { _showSettingsSheet.value = false }
     fun dismissAlert() { _alertState.value = null }
     fun dismissConfirm() { _confirmState.value = null }
@@ -1008,60 +1062,230 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private suspend fun restoreCachedUpdateStateOffline() {
+        val cachedJson = prefs.getCachedReleaseJson() ?: return
+        val cachedRel = AppUpdateManager.decodeCachedReleaseJson(cachedJson, BuildConfig.VERSION_NAME) ?: return
+        if (_updateUiState.value !is UpdateUiState.Idle) return
+        val downloaded = withContext(Dispatchers.IO) {
+            AppUpdateManager.findVerifiedDownloadedApk(app, cachedRel)
+        }
+        if (downloaded != null) {
+            _updateUiState.value = UpdateUiState.ReadyToInstall(
+                release = cachedRel,
+                apkFile = downloaded,
+                needsInstallPermission = !AppUpdateManager.canInstallPackages(app)
+            )
+        } else {
+            val partial = withContext(Dispatchers.IO) {
+                AppUpdateManager.getPartialDownloadBytes(app, cachedRel)
+            }
+            _updateUiState.value = UpdateUiState.Available(
+                release = cachedRel,
+                hasPartialDownload = partial > 0L,
+                partialBytes = partial
+            )
+        }
+    }
+
+    private fun handleInstallerEvent(event: InstallerEvent) {
+        val cur = _updateUiState.value
+        val activeRel = when (cur) {
+            is UpdateUiState.Installing -> cur.release to cur.apkFile
+            is UpdateUiState.ReadyToInstall -> cur.release to cur.apkFile
+            else -> null
+        }
+        when (event) {
+            is InstallerEvent.PendingPrompt -> {
+                // System confirmation dialog is open; keep Installing state
+            }
+            is InstallerEvent.NeedsUserConfirmation -> {
+                if (activeRel != null) {
+                    _updateUiState.value = UpdateUiState.ReadyToInstall(
+                        release = activeRel.first,
+                        apkFile = activeRel.second,
+                        needsInstallPermission = false,
+                        installErrorHint = "Tap Install Update Now to confirm installation.",
+                        pendingConfirmationIntent = event.intent
+                    )
+                }
+            }
+            is InstallerEvent.Succeeded -> {
+                pendingAutoInstallAfterPermission = false
+            }
+            is InstallerEvent.Cancelled -> {
+                pendingAutoInstallAfterPermission = false
+                if (activeRel != null) {
+                    _updateUiState.value = UpdateUiState.ReadyToInstall(
+                        release = activeRel.first,
+                        apkFile = activeRel.second,
+                        needsInstallPermission = false,
+                        installErrorHint = "Installation cancelled. Tap Install Update Now whenever you're ready."
+                    )
+                }
+            }
+            is InstallerEvent.Failed -> {
+                pendingAutoInstallAfterPermission = false
+                if (activeRel != null) {
+                    _updateUiState.value = UpdateUiState.ReadyToInstall(
+                        release = activeRel.first,
+                        apkFile = activeRel.second,
+                        needsInstallPermission = false,
+                        installErrorHint = "${event.reason} — Try \"Alternate Installer\" or \"Save APK\" below."
+                    )
+                } else {
+                    showAlert("Update Install Issue", event.reason)
+                }
+            }
+        }
+    }
+
     fun checkForUpdates(silent: Boolean = false) {
         val cur = _updateUiState.value
-        if (cur is UpdateUiState.Checking || cur is UpdateUiState.Downloading) return
+        if (cur is UpdateUiState.Checking ||
+            cur is UpdateUiState.Downloading ||
+            cur is UpdateUiState.Verifying ||
+            cur is UpdateUiState.Installing
+        ) return
         if (!silent) {
             _updateUiState.value = UpdateUiState.Checking
         }
         viewModelScope.launch {
-            val outcome = AppUpdateManager.checkLatestRelease()
+            val cachedEtag = if (silent) prefs.getCachedReleaseEtag() else null
+            val cachedJson = prefs.getCachedReleaseJson()
+            val outcome = AppUpdateManager.checkLatestRelease(
+                currentVersion = BuildConfig.VERSION_NAME,
+                forceNoCache = !silent,
+                cachedEtag = cachedEtag,
+                cachedJson = cachedJson,
+                onCacheUpdate = { etag, rawJson ->
+                    prefs.setCachedRelease(etag, rawJson)
+                }
+            )
             val now = System.currentTimeMillis()
             if (outcome !is ReleaseCheckOutcome.Failed) {
                 prefs.setLastUpdateCheckMs(now)
             }
             when (outcome) {
                 is ReleaseCheckOutcome.UpdateAvailable -> {
-                    _updateUiState.value = UpdateUiState.Available(outcome.release)
+                    val rel = outcome.release
+                    val downloaded = withContext(Dispatchers.IO) {
+                        AppUpdateManager.findVerifiedDownloadedApk(app, rel)
+                    }
+                    if (downloaded != null) {
+                        _updateUiState.value = UpdateUiState.ReadyToInstall(
+                            release = rel,
+                            apkFile = downloaded,
+                            needsInstallPermission = !AppUpdateManager.canInstallPackages(app)
+                        )
+                    } else {
+                        val partial = withContext(Dispatchers.IO) {
+                            AppUpdateManager.getPartialDownloadBytes(app, rel)
+                        }
+                        _updateUiState.value = UpdateUiState.Available(
+                            release = rel,
+                            hasPartialDownload = partial > 0L,
+                            partialBytes = partial
+                        )
+                    }
+                    if (!silent && _dismissedBannerTag.value == rel.tagName) {
+                        _dismissedBannerTag.value = ""
+                    }
                 }
                 is ReleaseCheckOutcome.UpToDate -> {
                     if (!silent) {
-                        _updateUiState.value = UpdateUiState.UpToDate(now)
+                        _updateUiState.value = UpdateUiState.UpToDate(now, outcome.latestTag)
                     } else if (_updateUiState.value is UpdateUiState.Available) {
                         _updateUiState.value = UpdateUiState.Idle
                     }
                 }
                 is ReleaseCheckOutcome.Failed -> {
                     if (!silent) {
-                        _updateUiState.value = UpdateUiState.Error(outcome.message, outcome.fallbackUrl)
+                        val fallbackRel = (cur as? UpdateUiState.Available)?.release
+                            ?: (cur as? UpdateUiState.Error)?.cachedRelease
+                        _updateUiState.value = UpdateUiState.Error(
+                            message = outcome.message,
+                            fallbackUrl = outcome.fallbackUrl,
+                            cachedRelease = fallbackRel
+                        )
                     }
                 }
             }
         }
     }
 
-    fun downloadUpdate(release: ReleaseInfo) {
-        if (_updateUiState.value is UpdateUiState.Downloading) return
+    fun downloadUpdate(release: ReleaseInfo) = startOneTapUpdate(release, autoInstall = true)
+
+    fun startOneTapUpdate(release: ReleaseInfo, autoInstall: Boolean = true) {
+        val cur = _updateUiState.value
+        if (cur is UpdateUiState.Downloading || cur is UpdateUiState.Verifying || cur is UpdateUiState.Installing) return
         updateDownloadJob?.cancel()
-        _updateUiState.value = UpdateUiState.Downloading(release, 0)
+        val initialPartial = AppUpdateManager.getPartialDownloadBytes(app, release)
+        _updateUiState.value = UpdateUiState.Downloading(
+            release = release,
+            progress = com.studycortex.pro.data.update.DownloadProgress(
+                downloadedBytes = initialPartial,
+                totalBytes = release.apkSizeBytes,
+                percent = if (release.apkSizeBytes > 0L) {
+                    ((initialPartial * 100L) / release.apkSizeBytes).toInt().coerceIn(0, 99)
+                } else 0,
+                bytesPerSecond = 0L,
+                etaSeconds = null,
+                resumedFromBytes = initialPartial
+            )
+        )
         updateDownloadJob = viewModelScope.launch {
             try {
-                val res = AppUpdateManager.downloadAndVerifyApk(app, release) { pct ->
-                    if (_updateUiState.value is UpdateUiState.Downloading) {
-                        _updateUiState.value = UpdateUiState.Downloading(release, pct)
+                val res = AppUpdateManager.downloadAndVerifyApk(
+                    context = app,
+                    release = release,
+                    onProgress = { progress ->
+                        if (_updateUiState.value is UpdateUiState.Downloading) {
+                            _updateUiState.value = UpdateUiState.Downloading(release, progress)
+                        }
+                    },
+                    onVerifying = {
+                        _updateUiState.value = UpdateUiState.Verifying(release)
                     }
-                }
+                )
                 res.onSuccess { apkFile ->
+                    // Save a pre_update safety restore point before launching installer
+                    try {
+                        app.backupVault.writeCheckpointNow(
+                            forceRestorePoint = true,
+                            reasonTag = "pre_update_${release.versionName}"
+                        )
+                        _restorePoints.value = app.backupVault.listRestorePoints()
+                    } catch (_: Exception) {}
+
                     val needsPerm = !AppUpdateManager.canInstallPackages(app)
                     _updateUiState.value = UpdateUiState.ReadyToInstall(release, apkFile, needsPerm)
+                    if (autoInstall) {
+                        if (_isAppForeground.value && !needsPerm) {
+                            startPackageInstallerSession(release, apkFile)
+                        } else if (!_isAppForeground.value) {
+                            AppUpdateManager.postUpdateReadyNotification(app, release)
+                        }
+                    }
                 }.onFailure { err ->
+                    val partial = withContext(Dispatchers.IO) {
+                        AppUpdateManager.getPartialDownloadBytes(app, release)
+                    }
+                    val suffix = if (partial > 0L) " (progress saved — tap Retry to resume)" else ""
                     _updateUiState.value = UpdateUiState.Error(
-                        err.message ?: "Failed to download update APK.",
-                        release.htmlUrl
+                        message = (err.message ?: "Failed to download update APK.") + suffix,
+                        fallbackUrl = release.htmlUrl,
+                        cachedRelease = release
                     )
                 }
             } catch (_: CancellationException) {
-                _updateUiState.value = UpdateUiState.Available(release)
+                val partial = withContext(Dispatchers.IO) {
+                    AppUpdateManager.getPartialDownloadBytes(app, release)
+                }
+                _updateUiState.value = UpdateUiState.Available(
+                    release = release,
+                    hasPartialDownload = partial > 0L,
+                    partialBytes = partial
+                )
             }
         }
     }
@@ -1071,21 +1295,98 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         updateDownloadJob = null
     }
 
+    private fun startPackageInstallerSession(release: ReleaseInfo, apkFile: java.io.File) {
+        _updateUiState.value = UpdateUiState.Installing(release, apkFile)
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                AppUpdateManager.installViaPackageInstallerSession(app, apkFile)
+            }
+            res.onFailure { err ->
+                _updateUiState.value = UpdateUiState.ReadyToInstall(
+                    release = release,
+                    apkFile = apkFile,
+                    needsInstallPermission = false,
+                    installErrorHint = (err.message ?: "Could not start installer session.") + " — Try \"Alternate Installer\" below."
+                )
+            }
+        }
+    }
+
     fun launchInstallOrPermission(onLaunchIntent: (Intent) -> Unit) {
         val st = _updateUiState.value as? UpdateUiState.ReadyToInstall ?: return
+        st.pendingConfirmationIntent?.let { confirmIntent ->
+            try {
+                onLaunchIntent(confirmIntent)
+                _updateUiState.value = st.copy(pendingConfirmationIntent = null, installErrorHint = null)
+                return
+            } catch (_: Exception) {
+                // Fall through to normal installer launch
+            }
+        }
         if (!AppUpdateManager.canInstallPackages(app)) {
-            _updateUiState.value = st.copy(needsInstallPermission = true)
+            pendingAutoInstallAfterPermission = true
+            _updateUiState.value = st.copy(needsInstallPermission = true, installErrorHint = null)
             try {
                 onLaunchIntent(AppUpdateManager.buildAllowUnknownSourcesIntent(app))
             } catch (_: Exception) {
-                showAlert("Permission Required", "Enable \"Install unknown apps\" for StudyCORTEX Pro in Android Settings, then return and tap Install Update.")
+                pendingAutoInstallAfterPermission = false
+                showAlert("Permission Required", "Enable \"Install unknown apps\" for StudyCORTEX Pro in Android Settings, then return and tap Install Update Now.")
+            }
+            return
+        }
+        startPackageInstallerSession(st.release, st.apkFile)
+    }
+
+    fun triggerClassicFallbackInstall(onLaunchIntent: (Intent) -> Unit) {
+        val st = _updateUiState.value as? UpdateUiState.ReadyToInstall ?: return
+        if (!AppUpdateManager.canInstallPackages(app)) {
+            pendingAutoInstallAfterPermission = true
+            try {
+                onLaunchIntent(AppUpdateManager.buildAllowUnknownSourcesIntent(app))
+            } catch (_: Exception) {
+                pendingAutoInstallAfterPermission = false
+                showAlert("Permission Required", "Enable \"Install unknown apps\" for StudyCORTEX Pro in Android Settings.")
             }
             return
         }
         try {
-            onLaunchIntent(AppUpdateManager.buildInstallApkIntent(app, st.apkFile))
+            onLaunchIntent(AppUpdateManager.buildClassicInstallApkIntent(app, st.apkFile))
         } catch (e: Exception) {
-            showAlert("Install Failed", e.message ?: "Could not launch Android installer. You can download the APK from GitHub Releases.")
+            showAlert("Alternate Installer Failed", e.message ?: "Could not launch classic installer. Try \"Save APK\" or open GitHub Releases.")
+        }
+    }
+
+    fun exportDownloadedApkToUri(uri: Uri) {
+        val st = _updateUiState.value as? UpdateUiState.ReadyToInstall ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(st.apkFile).use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                        out.flush()
+                    } ?: error("Could not open selected destination.")
+                }
+            }
+            res.onSuccess {
+                showAlert("APK Saved", "Saved ${st.release.apkName} cleanly. Tap it from your Files app to install over the existing app without losing data.")
+            }.onFailure { err ->
+                showAlert("Save APK Failed", err.message ?: "Could not save APK file.")
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAutoCheckUpdates(enabled)
+        }
+    }
+
+    fun dismissHomeUpdateBanner(tagName: String, skipPermanently: Boolean = false) {
+        _dismissedBannerTag.value = tagName
+        if (skipPermanently) {
+            viewModelScope.launch { prefs.setSkippedUpdateTag(tagName) }
         }
     }
 

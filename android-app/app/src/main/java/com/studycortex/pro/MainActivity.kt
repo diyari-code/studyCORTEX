@@ -55,6 +55,10 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(StudyTimerForegroundService.EXTRA_COMPLETE_TIMER)
             viewModel.openCompleteTimerSheet()
         }
+        if (intent?.getBooleanExtra(com.studycortex.pro.data.update.AppUpdateManager.EXTRA_OPEN_UPDATER, false) == true) {
+            intent.removeExtra(com.studycortex.pro.data.update.AppUpdateManager.EXTRA_OPEN_UPDATER)
+            viewModel.openSettings()
+        }
     }
 
     fun requestNotificationPermissionIfNeeded() {

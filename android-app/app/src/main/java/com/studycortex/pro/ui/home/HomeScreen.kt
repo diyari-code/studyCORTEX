@@ -26,9 +26,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -44,6 +47,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.studycortex.pro.BuildConfig
+import com.studycortex.pro.data.update.DownloadProgress
+import com.studycortex.pro.data.update.ReleaseInfo
+import com.studycortex.pro.data.update.UpdateUiState
 import com.studycortex.pro.domain.engine.ExamReadinessEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
@@ -72,6 +79,13 @@ fun HomeScreen(
     selectedHomeExamId: String,
     activeSession: ActiveStudySessionState?,
     liveElapsedSeconds: Long,
+    updateUiState: UpdateUiState = UpdateUiState.Idle,
+    skippedUpdateTag: String = "",
+    dismissedBannerTag: String = "",
+    onOpenUpdaterDetails: () -> Unit = {},
+    onStartOneTapUpdate: (ReleaseInfo) -> Unit = {},
+    onInstallUpdateNow: () -> Unit = {},
+    onDismissUpdateBanner: (String) -> Unit = {},
     onSelectExam: (String) -> Unit,
     onAddExam: () -> Unit,
     onLogExamScore: (ExamItem) -> Unit,
@@ -89,12 +103,33 @@ fun HomeScreen(
     onNewLearningSession: () -> Unit
 ) {
     val highDoubts = appState.doubts.count { it.priority == "HIGH" && it.status == "OPEN" }
+    val showUpdateBanner = when (updateUiState) {
+        is UpdateUiState.Available -> updateUiState.release.tagName != skippedUpdateTag && updateUiState.release.tagName != dismissedBannerTag
+        is UpdateUiState.Downloading,
+        is UpdateUiState.Verifying,
+        is UpdateUiState.ReadyToInstall,
+        is UpdateUiState.Installing -> true
+        else -> false
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // In-App Update Banner (visible whenever a newer release is available / downloading / ready)
+        if (showUpdateBanner) {
+            item(key = "update_banner") {
+                HomeUpdateBannerCard(
+                    updateUiState = updateUiState,
+                    onOpenDetails = onOpenUpdaterDetails,
+                    onStartUpdate = onStartOneTapUpdate,
+                    onInstallNow = onInstallUpdateNow,
+                    onDismiss = onDismissUpdateBanner
+                )
+            }
+        }
+
         // Exam Countdown Card
         item(key = "exam_card") {
             ExamCountdownCard(
@@ -516,5 +551,132 @@ private fun AllocationMiniTile(label: String, value: String, fg: Color, bg: Colo
         Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = fg)
         Spacer(Modifier.height(2.dp))
         Text(value, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
+    }
+}
+
+@Composable
+private fun HomeUpdateBannerCard(
+    updateUiState: UpdateUiState,
+    onOpenDetails: () -> Unit,
+    onStartUpdate: (ReleaseInfo) -> Unit,
+    onInstallNow: () -> Unit,
+    onDismiss: (String) -> Unit
+) {
+    val borderColor = when (updateUiState) {
+        is UpdateUiState.ReadyToInstall -> CortexColors.SuccessBorder
+        else -> CortexColors.PrimaryBorder
+    }
+    CortexCard(border = borderColor, bg = CortexColors.CardBg, padding = PaddingValues(12.dp)) {
+        when (updateUiState) {
+            is UpdateUiState.Available -> {
+                val rel = updateUiState.release
+                val sizeLabel = if (rel.apkSizeBytes > 0L) DownloadProgress.formatMegabytes(rel.apkSizeBytes) else "APK"
+                val bullets = rel.formattedNotes.take(2)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = CortexColors.SuccessText, modifier = Modifier.size(16.dp))
+                        CortexTag("v${BuildConfig.VERSION_NAME} → ${rel.tagName}", TagStyle.SUCCESS)
+                        Text(sizeLabel, fontSize = 10.sp, color = CortexColors.TextMuted, fontWeight = FontWeight.SemiBold)
+                    }
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss update banner",
+                        tint = CortexColors.TextMuted,
+                        modifier = Modifier.size(18.dp).clickable { onDismiss(rel.tagName) }
+                    )
+                }
+                if (bullets.isNotEmpty()) {
+                    Spacer(Modifier.height(5.dp))
+                    bullets.forEach { line ->
+                        Text("• $line", fontSize = 11.sp, color = CortexColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onStartUpdate(rel) },
+                        colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
+                    ) {
+                        Text(
+                            if (updateUiState.hasPartialDownload) "Resume Update" else "Update Now",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDetails,
+                        border = BorderStroke(1.dp, CortexColors.BorderStrong),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("Details", color = CortexColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            is UpdateUiState.Downloading -> {
+                val p = updateUiState.progress
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Downloading ${updateUiState.release.tagName}… ${p.percent}%", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = CortexColors.PrimaryText)
+                    Text(DownloadProgress.formatSpeed(p.bytesPerSecond), fontSize = 10.5.sp, color = CortexColors.TextMuted)
+                }
+                Spacer(Modifier.height(5.dp))
+                CortexProgressBar(fraction = p.percent / 100f, color = CortexColors.Primary, height = 6.dp)
+                Spacer(Modifier.height(3.dp))
+                val metaParts = buildList {
+                    if (p.totalBytes > 0L) add("${DownloadProgress.formatMegabytes(p.downloadedBytes)} / ${DownloadProgress.formatMegabytes(p.totalBytes)}")
+                    val eta = DownloadProgress.formatEta(p.etaSeconds)
+                    if (eta.isNotEmpty()) add(eta)
+                    if (p.retryAttempt > 1) add("Retry ${p.retryAttempt}/3")
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(metaParts.joinToString(" • "), fontSize = 10.sp, color = CortexColors.TextMuted)
+                }
+            }
+            is UpdateUiState.Verifying -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = CortexColors.PrimaryText)
+                    Text("Verifying ${updateUiState.release.tagName} SHA-256 & signature…", fontSize = 11.5.sp, color = CortexColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            is UpdateUiState.Installing -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = CortexColors.SuccessText)
+                    Text("Opening Android installer for ${updateUiState.release.tagName}…", fontSize = 11.5.sp, color = CortexColors.SuccessText, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            is UpdateUiState.ReadyToInstall -> {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = CortexColors.SuccessText, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${updateUiState.release.tagName} verified & ready!", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.SuccessText)
+                        Text("Tap to install safely — all data is kept.", fontSize = 10.5.sp, color = CortexColors.TextMuted)
+                    }
+                    Button(
+                        onClick = onInstallNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Success),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            if (updateUiState.needsInstallPermission) "Allow" else "Install",
+                            color = CortexColors.Bg,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+            else -> {}
+        }
     }
 }

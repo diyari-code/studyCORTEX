@@ -40,3 +40,7 @@
 # Keep Glance widget receiver & WorkManager worker
 -keep class com.studycortex.pro.widget.** { *; }
 -keep class com.studycortex.pro.worker.** { *; }
+
+# Keep in-app auto-updater models, receivers & generated serializers
+-keep class com.studycortex.pro.data.update.** { *; }
+-keep,includedescriptorclasses class com.studycortex.pro.data.update.**$$serializer { *; }

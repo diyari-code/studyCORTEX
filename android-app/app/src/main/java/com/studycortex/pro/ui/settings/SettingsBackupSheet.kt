@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +68,7 @@ import com.studycortex.pro.data.backup.BackupVaultManager
 import com.studycortex.pro.data.backup.RestorePointInfo
 import com.studycortex.pro.data.preferences.ReminderPreferences
 import com.studycortex.pro.data.update.AppUpdateManager
+import com.studycortex.pro.data.update.DownloadProgress
 import com.studycortex.pro.data.update.ReleaseInfo
 import com.studycortex.pro.data.update.UpdateUiState
 import com.studycortex.pro.domain.model.AppStateSnapshot
@@ -89,10 +91,14 @@ fun SettingsBackupSheet(
     reminderPrefs: ReminderPreferences,
     restorePoints: List<RestorePointInfo>,
     updateUiState: UpdateUiState,
+    autoCheckUpdates: Boolean,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onAlternateInstall: () -> Unit,
+    onSaveApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onRefreshRestorePoints: () -> Unit,
     onSaveDailyGoal: (Int) -> Unit,
@@ -153,11 +159,15 @@ fun SettingsBackupSheet(
             // Built-in In-App Updater Card
             AppUpdatesCard(
                 updateUiState = updateUiState,
+                autoCheckUpdates = autoCheckUpdates,
                 timeFmt = timeFmt,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                 onCheckForUpdates = onCheckForUpdates,
                 onDownloadUpdate = onDownloadUpdate,
                 onCancelDownload = onCancelDownload,
                 onInstallUpdate = onInstallUpdate,
+                onAlternateInstall = onAlternateInstall,
+                onSaveApk = onSaveApk,
                 onOpenUrl = onOpenUrl
             )
 
@@ -417,17 +427,25 @@ fun SettingsBackupSheet(
 @Composable
 private fun AppUpdatesCard(
     updateUiState: UpdateUiState,
+    autoCheckUpdates: Boolean,
     timeFmt: SimpleDateFormat,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onAlternateInstall: () -> Unit,
+    onSaveApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
+    var expandNotes by remember { mutableStateOf(false) }
     val hasUpdate = updateUiState is UpdateUiState.Available ||
         updateUiState is UpdateUiState.Downloading ||
-        updateUiState is UpdateUiState.ReadyToInstall
+        updateUiState is UpdateUiState.Verifying ||
+        updateUiState is UpdateUiState.ReadyToInstall ||
+        updateUiState is UpdateUiState.Installing
     val border = when {
+        updateUiState is UpdateUiState.ReadyToInstall || updateUiState is UpdateUiState.Installing -> CortexColors.SuccessBorder
         hasUpdate -> CortexColors.PrimaryBorder
         updateUiState is UpdateUiState.Error -> CortexColors.WarningBorder
         else -> CortexColors.Border
@@ -445,11 +463,24 @@ private fun AppUpdatesCard(
             }
             CortexTag("v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", TagStyle.NEUTRAL)
         }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Auto-check on app open (dual-source GitHub)", fontSize = 10.5.sp, color = CortexColors.TextMuted)
+            Switch(
+                checked = autoCheckUpdates,
+                onCheckedChange = onToggleAutoCheckUpdates,
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = CortexColors.Primary)
+            )
+        }
         Spacer(Modifier.height(6.dp))
 
         when (updateUiState) {
             is UpdateUiState.Idle -> {
-                Text("Check GitHub Releases for new signed updates without losing any data.", fontSize = 11.5.sp, color = CortexColors.TextMuted)
+                Text("Dual-source checker (GitHub API + Web fallback) with SHA-256 verification and resumable downloads.", fontSize = 11.5.sp, color = CortexColors.TextMuted)
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -468,11 +499,12 @@ private fun AppUpdatesCard(
             is UpdateUiState.Checking -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = CortexColors.PrimaryText)
-                    Text("Checking GitHub Releases...", fontSize = 12.sp, color = CortexColors.TextSecondary)
+                    Text("Checking GitHub Releases (fresh, no-cache)…", fontSize = 12.sp, color = CortexColors.TextSecondary)
                 }
             }
             is UpdateUiState.UpToDate -> {
-                Text("You are on the latest version • Checked ${timeFmt.format(Date(updateUiState.checkedAtMs))}", fontSize = 11.5.sp, color = CortexColors.SuccessText, fontWeight = FontWeight.SemiBold)
+                val tagSuffix = if (updateUiState.latestTag.isNotBlank()) " (${updateUiState.latestTag})" else ""
+                Text("You are on the latest version$tagSuffix • Checked ${timeFmt.format(Date(updateUiState.checkedAtMs))}", fontSize = 11.5.sp, color = CortexColors.SuccessText, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = onCheckForUpdates,
@@ -486,17 +518,40 @@ private fun AppUpdatesCard(
             }
             is UpdateUiState.Available -> {
                 val rel = updateUiState.release
-                val sizeLabel = if (rel.apkSizeBytes > 0L) {
-                    String.format(Locale.ROOT, "%.1f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
-                } else {
-                    "APK"
+                val sizeLabel = if (rel.apkSizeBytes > 0L) DownloadProgress.formatMegabytes(rel.apkSizeBytes) else "APK"
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CortexTag("v${BuildConfig.VERSION_NAME} → ${rel.tagName}", TagStyle.SUCCESS)
+                    CortexTag(rel.source, TagStyle.PRIMARY)
+                    if (rel.sha256Digest != null) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = "SHA-256 verified", tint = CortexColors.SuccessText, modifier = Modifier.size(14.dp))
+                    }
                 }
-                CortexTag("UPDATE AVAILABLE: ${rel.tagName}", TagStyle.SUCCESS)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(5.dp))
                 Text(rel.releaseTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = CortexColors.Text)
-                if (rel.notes.isNotBlank()) {
-                    val snippet = rel.notes.lines().filter { it.isNotBlank() }.take(3).joinToString("\n")
-                    Text(snippet, fontSize = 11.sp, color = CortexColors.TextMuted, maxLines = 3)
+                if (rel.formattedNotes.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    val shown = if (expandNotes) rel.formattedNotes else rel.formattedNotes.take(3)
+                    shown.forEach { bullet ->
+                        Text("• $bullet", fontSize = 11.sp, color = CortexColors.TextSecondary, lineHeight = 16.sp)
+                    }
+                    if (rel.formattedNotes.size > 3) {
+                        Text(
+                            text = if (expandNotes) "Show less" else "Show all ${rel.formattedNotes.size} changes…",
+                            fontSize = 10.5.sp,
+                            color = CortexColors.PrimaryText,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 3.dp).clickable { expandNotes = !expandNotes }
+                        )
+                    }
+                }
+                if (updateUiState.hasPartialDownload) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "Saved partial download: ${DownloadProgress.formatMegabytes(updateUiState.partialBytes)} — ready to resume!",
+                        fontSize = 10.5.sp,
+                        color = CortexColors.WarningText,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -508,7 +563,12 @@ private fun AppUpdatesCard(
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Download & Update ($sizeLabel)", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            if (updateUiState.hasPartialDownload) "Resume & Install ($sizeLabel)" else "Update Now ($sizeLabel)",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                     TextButton(onClick = { onOpenUrl(rel.htmlUrl) }) {
                         Text("Notes", color = CortexColors.TextMuted, fontSize = 11.sp)
@@ -516,26 +576,69 @@ private fun AppUpdatesCard(
                 }
             }
             is UpdateUiState.Downloading -> {
-                Text("Downloading ${updateUiState.release.tagName}... ${updateUiState.percent}%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CortexColors.PrimaryText)
+                val p = updateUiState.progress
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (p.retryAttempt > 1) "Retrying (${p.retryAttempt}/3)… ${p.percent}%" else "Downloading ${updateUiState.release.tagName}… ${p.percent}%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CortexColors.PrimaryText
+                    )
+                    Text(DownloadProgress.formatSpeed(p.bytesPerSecond), fontSize = 10.5.sp, color = CortexColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                }
                 Spacer(Modifier.height(6.dp))
-                CortexProgressBar(fraction = updateUiState.percent / 100f, color = CortexColors.Primary, height = 7.dp)
-                Spacer(Modifier.height(6.dp))
+                CortexProgressBar(fraction = p.percent / 100f, color = CortexColors.Primary, height = 7.dp)
+                Spacer(Modifier.height(5.dp))
+                val stats = buildList {
+                    if (p.totalBytes > 0L) add("${DownloadProgress.formatMegabytes(p.downloadedBytes)} / ${DownloadProgress.formatMegabytes(p.totalBytes)}")
+                    else add(DownloadProgress.formatMegabytes(p.downloadedBytes))
+                    val eta = DownloadProgress.formatEta(p.etaSeconds)
+                    if (eta.isNotEmpty()) add(eta)
+                    if (p.resumedFromBytes > 0L) add("Resumed")
+                }
+                Text(stats.joinToString(" • "), fontSize = 10.5.sp, color = CortexColors.TextMuted)
+                Spacer(Modifier.height(4.dp))
                 TextButton(onClick = onCancelDownload) {
-                    Text("Cancel Download", color = CortexColors.DangerText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Pause / Cancel (keeps progress)", color = CortexColors.DangerText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            is UpdateUiState.Verifying -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = CortexColors.PrimaryText)
+                    Column {
+                        Text("Verifying ${updateUiState.release.tagName} APK…", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CortexColors.PrimaryText)
+                        Text("Checking size, ZIP header, SHA-256, versionCode & signing certificate.", fontSize = 10.5.sp, color = CortexColors.TextMuted)
+                    }
+                }
+            }
+            is UpdateUiState.Installing -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = CortexColors.SuccessText)
+                    Column {
+                        Text("Opening Android Installer…", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CortexColors.SuccessText)
+                        Text("Safety backup saved. Confirm the system dialog to complete update.", fontSize = 10.5.sp, color = CortexColors.TextMuted)
+                    }
                 }
             }
             is UpdateUiState.ReadyToInstall -> {
-                Text("Verified ${updateUiState.release.tagName} APK is ready to install!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CortexColors.SuccessText)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = CortexColors.SuccessText, modifier = Modifier.size(16.dp))
+                    Text("Verified ${updateUiState.release.tagName} APK ready to install!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CortexColors.SuccessText)
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (updateUiState.needsInstallPermission) {
-                        "Allow \"Install unknown apps\" once for StudyCORTEX Pro, then return to install."
+                    text = if (updateUiState.needsInstallPermission) {
+                        "Allow \"Install unknown apps\" once — installation will resume automatically when you return!"
                     } else {
-                        "Your SQLite data and settings will be preserved automatically."
+                        "Pre-update safety backup saved. 100% of your SQLite data and settings stay intact."
                     },
                     fontSize = 11.sp,
                     color = CortexColors.TextMuted
                 )
+                if (!updateUiState.installErrorHint.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(updateUiState.installErrorHint, fontSize = 10.5.sp, color = CortexColors.WarningText, fontWeight = FontWeight.SemiBold)
+                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = onInstallUpdate,
@@ -544,11 +647,32 @@ private fun AppUpdatesCard(
                     modifier = Modifier.fillMaxWidth().height(40.dp)
                 ) {
                     Text(
-                        if (updateUiState.needsInstallPermission) "Allow Install Permission" else "Install Update Now",
+                        if (updateUiState.needsInstallPermission) "Allow & Auto-Install" else "Install Update Now",
                         color = CortexColors.Bg,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onAlternateInstall,
+                        border = BorderStroke(1.dp, CortexColors.BorderStrong),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
+                    ) {
+                        Text("Alternate Installer", color = CortexColors.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { onSaveApk(updateUiState.release.apkName) },
+                        border = BorderStroke(1.dp, CortexColors.BorderStrong),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
+                    ) {
+                        Text("Save APK", color = CortexColors.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
             is UpdateUiState.Error -> {
@@ -556,12 +680,20 @@ private fun AppUpdatesCard(
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = onCheckForUpdates,
+                        onClick = {
+                            val cached = updateUiState.cachedRelease
+                            if (cached != null) onDownloadUpdate(cached) else onCheckForUpdates()
+                        },
                         border = BorderStroke(1.dp, CortexColors.PrimaryBorder),
                         shape = RoundedCornerShape(9.dp),
                         modifier = Modifier.weight(1f).height(36.dp)
                     ) {
-                        Text("Retry", color = CortexColors.PrimaryText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (updateUiState.cachedRelease != null) "Retry / Resume" else "Retry",
+                            color = CortexColors.PrimaryText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     OutlinedButton(
                         onClick = { onOpenUrl(updateUiState.fallbackUrl) },

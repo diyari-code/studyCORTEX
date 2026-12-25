@@ -134,6 +134,9 @@ fun StudyCortexAppShell(
     val reminderPrefs by vm.reminderPrefs.collectAsState()
     val restorePoints by vm.restorePoints.collectAsState()
     val updateUiState by vm.updateUiState.collectAsState()
+    val autoCheckUpdates by vm.autoCheckUpdates.collectAsState()
+    val skippedUpdateTag by vm.skippedUpdateTag.collectAsState()
+    val dismissedBannerTag by vm.dismissedBannerTag.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
     val alertState by vm.alertState.collectAsState()
@@ -163,6 +166,12 @@ fun StudyCortexAppShell(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importJsonFromUri(uri, pendingImportMerge)
+    }
+
+    val saveApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+    ) { uri ->
+        if (uri != null) vm.exportDownloadedApkToUri(uri)
     }
 
     // Lifecycle observer for midnight rollover & foreground-only timer ticker
@@ -203,7 +212,9 @@ fun StudyCortexAppShell(
 
     val hasUpdateBadge = updateUiState is UpdateUiState.Available ||
         updateUiState is UpdateUiState.Downloading ||
-        updateUiState is UpdateUiState.ReadyToInstall
+        updateUiState is UpdateUiState.Verifying ||
+        updateUiState is UpdateUiState.ReadyToInstall ||
+        updateUiState is UpdateUiState.Installing
 
     Scaffold(
         containerColor = CortexColors.Bg,
@@ -274,6 +285,17 @@ fun StudyCortexAppShell(
                     selectedHomeExamId = selectedHomeExamId,
                     activeSession = activeSession,
                     liveElapsedSeconds = liveElapsed,
+                    updateUiState = updateUiState,
+                    skippedUpdateTag = skippedUpdateTag,
+                    dismissedBannerTag = dismissedBannerTag,
+                    onOpenUpdaterDetails = vm::openSettings,
+                    onStartOneTapUpdate = { rel -> vm.startOneTapUpdate(rel, autoInstall = true) },
+                    onInstallUpdateNow = {
+                        vm.launchInstallOrPermission { intent ->
+                            context.startActivity(intent)
+                        }
+                    },
+                    onDismissUpdateBanner = { tag -> vm.dismissHomeUpdateBanner(tag, skipPermanently = false) },
                     onSelectExam = vm::selectHomeExam,
                     onAddExam = { vm.openExamSheet() },
                     onLogExamScore = { exam -> vm.openTestSheet(convertFromExam = exam) },
@@ -477,13 +499,23 @@ fun StudyCortexAppShell(
             reminderPrefs = reminderPrefs,
             restorePoints = restorePoints,
             updateUiState = updateUiState,
+            autoCheckUpdates = autoCheckUpdates,
+            onToggleAutoCheckUpdates = vm::setAutoCheckUpdates,
             onCheckForUpdates = { vm.checkForUpdates(silent = false) },
-            onDownloadUpdate = vm::downloadUpdate,
+            onDownloadUpdate = { rel -> vm.startOneTapUpdate(rel, autoInstall = true) },
             onCancelDownload = vm::cancelUpdateDownload,
             onInstallUpdate = {
                 vm.launchInstallOrPermission { intent ->
                     context.startActivity(intent)
                 }
+            },
+            onAlternateInstall = {
+                vm.triggerClassicFallbackInstall { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            onSaveApk = { fileName ->
+                saveApkLauncher.launch(fileName)
             },
             onOpenUrl = { url ->
                 try {
