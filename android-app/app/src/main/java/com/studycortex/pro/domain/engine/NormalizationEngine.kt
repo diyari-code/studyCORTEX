@@ -22,6 +22,24 @@ object NormalizationEngine {
 
     val DEFAULT_SUBJECTS_FLAT: List<String> = SUBJECT_CATEGORIES.values.flatten()
 
+    val SESSION_TYPES: List<String> = listOf(
+        "New learning", "Practice", "Revision", "Deep Work", "Test Analysis"
+    )
+
+    fun canonicalizeSessionType(rawType: String?): String {
+        val clean = normalizeWhitespace(rawType)
+        if (clean.isEmpty()) return "New learning"
+        SESSION_TYPES.firstOrNull { it.equals(clean, ignoreCase = true) }?.let { return it }
+        val lower = clean.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("revision") || lower.contains("recall") -> "Revision"
+            lower == "low accuracy" || lower.contains("practice") || lower.contains("problem") -> "Practice"
+            lower.contains("test") -> "Test Analysis"
+            lower.contains("deep") -> "Deep Work"
+            else -> "New learning"
+        }
+    }
+
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val TOPIC_SPLIT_REGEX = Regex("[,;\\n]+")
     private val DATE_REGEX = Regex("^(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})$")
@@ -297,6 +315,13 @@ object NormalizationEngine {
                 weakTopics = normalizeTopicList(t.weakTopics).joinToString(", ")
             )
         }
+        val cleanedSessions = state.sessions.map { s ->
+            val normDate = normalizeDateStr(s.date).ifEmpty { normalizeWhitespace(s.date) }
+            s.copy(
+                date = normDate,
+                type = canonicalizeSessionType(s.type)
+            )
+        }
         val clampedGoal = if (state.settings.dailyGoalMinutes < 15 || state.settings.dailyGoalMinutes > 1440) {
             270
         } else {
@@ -304,6 +329,7 @@ object NormalizationEngine {
         }
         return state.copy(
             settings = state.settings.copy(dailyGoalMinutes = clampedGoal),
+            sessions = cleanedSessions,
             backlog = cleanedBacklog,
             revisions = cleanedRevisions,
             exams = cleanedExams,

@@ -1,5 +1,6 @@
 package com.studycortex.pro.domain.model
 
+import com.studycortex.pro.domain.engine.NormalizationEngine
 import kotlinx.serialization.Serializable
 
 enum class ResetMode {
@@ -190,6 +191,18 @@ data class ActiveStudySessionState(
             0L
         }
         return (accumulatedSeconds + deltaSec).coerceIn(0L, MAX_ACTIVE_SECONDS)
+    }
+
+    fun matchesTask(
+        taskSubj: String,
+        taskTopic: String,
+        taskPlanId: String? = null,
+        taskBacklogId: String? = null
+    ): Boolean {
+        if (taskPlanId != null && planId != null) return planId == taskPlanId
+        if (taskBacklogId != null && backlogId != null) return backlogId == taskBacklogId
+        return NormalizationEngine.makeTopicKey(subj, topic) ==
+            NormalizationEngine.makeTopicKey(taskSubj, taskTopic)
     }
 
     companion object {

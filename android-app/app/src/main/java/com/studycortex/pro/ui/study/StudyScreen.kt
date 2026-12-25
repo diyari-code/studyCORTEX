@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
 import com.studycortex.pro.domain.engine.SmartPlanEngine
+import com.studycortex.pro.domain.model.ActiveStudySessionState
 import com.studycortex.pro.domain.model.AppStateSnapshot
 import com.studycortex.pro.domain.model.BacklogItem
 import com.studycortex.pro.domain.model.PlannedSession
@@ -49,6 +50,7 @@ fun StudyScreen(
     appState: AppStateSnapshot,
     selectedDate: String,
     realTodayStr: String,
+    activeSession: ActiveStudySessionState? = null,
     subTab: StudySubTab,
     onSelectSubTab: (StudySubTab) -> Unit,
     onLogNewSession: () -> Unit,
@@ -173,8 +175,12 @@ fun StudyScreen(
                     )
                 }
                 items(dayPlans, key = { "plan_study_${it.id}" }) { p ->
+                    val matchesTimer = p.status != "COMPLETED" &&
+                        activeSession?.matchesTask(p.subject, p.topic, taskPlanId = p.id) == true
                     PlannedTaskCard(
                         plan = p,
+                        isActiveTimer = matchesTimer,
+                        isTimerPaused = matchesTimer && activeSession?.isPaused == true,
                         onStart = {
                             onStartPlannedTask(
                                 SmartPlanEngine.DailyPlanItem(
@@ -236,8 +242,11 @@ fun StudyScreen(
                 }
             } else {
                 items(visibleBacklog, key = { "bl_${it.id}" }) { b ->
+                    val matchesTimer = activeSession?.matchesTask(b.subject, b.topic, taskBacklogId = b.id) == true
                     BacklogItemCard(
                         item = b,
+                        isActiveTimer = matchesTimer,
+                        isTimerPaused = matchesTimer && activeSession?.isPaused == true,
                         onDoNow = {
                             onStartBacklogNow(
                                 SmartPlanEngine.DailyPlanItem(
@@ -262,13 +271,20 @@ fun StudyScreen(
 @Composable
 private fun PlannedTaskCard(
     plan: PlannedSession,
+    isActiveTimer: Boolean = false,
+    isTimerPaused: Boolean = false,
     onStart: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isDone = plan.status == "COMPLETED"
     CortexCard(
-        border = if (isDone) CortexColors.SuccessBorder else CortexColors.PrimaryBorder,
+        border = when {
+            isDone -> CortexColors.SuccessBorder
+            isActiveTimer && isTimerPaused -> CortexColors.WarningBorder
+            isActiveTimer -> CortexColors.SuccessBorder
+            else -> CortexColors.PrimaryBorder
+        },
         padding = PaddingValues(12.dp)
     ) {
         Row(
@@ -279,7 +295,11 @@ private fun PlannedTaskCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     CortexTag(plan.subject, categoryTagStyle(plan.category))
-                    CortexTag(if (isDone) "COMPLETED" else plan.type, if (isDone) TagStyle.SUCCESS else TagStyle.PRIMARY)
+                    if (isActiveTimer) {
+                        CortexTag(if (isTimerPaused) "PAUSED" else "LIVE", if (isTimerPaused) TagStyle.WARNING else TagStyle.SUCCESS)
+                    } else {
+                        CortexTag(if (isDone) "COMPLETED" else plan.type, if (isDone) TagStyle.SUCCESS else TagStyle.PRIMARY)
+                    }
                 }
                 Text(
                     plan.topic,
@@ -295,16 +315,33 @@ private fun PlannedTaskCard(
                 if (!isDone) {
                     Button(
                         onClick = onStart,
-                        colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when {
+                                isActiveTimer && isTimerPaused -> CortexColors.Warning
+                                isActiveTimer -> CortexColors.Success
+                                else -> CortexColors.Primary
+                            }
+                        ),
                         shape = RoundedCornerShape(9.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.height(30.dp)
                     ) {
-                        Text("Start", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            text = when {
+                                isActiveTimer && isTimerPaused -> "Resume"
+                                isActiveTimer -> "Active ↗"
+                                else -> "Start"
+                            },
+                            color = if (isActiveTimer) CortexColors.Bg else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CortexIconActionButton(isDanger = false, contentDescription = "Edit planned task", onClick = onEdit)
+                    if (!isDone) {
+                        CortexIconActionButton(isDanger = false, contentDescription = "Edit planned task", onClick = onEdit)
+                    }
                     CortexIconActionButton(isDanger = true, contentDescription = "Delete planned task", onClick = onDelete)
                 }
             }
@@ -376,10 +413,19 @@ private fun SessionLogCard(
 @Composable
 private fun BacklogItemCard(
     item: BacklogItem,
+    isActiveTimer: Boolean = false,
+    isTimerPaused: Boolean = false,
     onDoNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    CortexCard(border = CortexColors.WarningBorder, padding = PaddingValues(12.dp)) {
+    CortexCard(
+        border = when {
+            isActiveTimer && isTimerPaused -> CortexColors.WarningBorder
+            isActiveTimer -> CortexColors.SuccessBorder
+            else -> CortexColors.WarningBorder
+        },
+        padding = PaddingValues(12.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -388,7 +434,11 @@ private fun BacklogItemCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     CortexTag(item.subject, categoryTagStyle(item.category.ifBlank { "SCHOOL" }))
-                    if (item.date.isNotBlank()) CortexTag(item.date, TagStyle.WARNING)
+                    if (isActiveTimer) {
+                        CortexTag(if (isTimerPaused) "PAUSED" else "LIVE", if (isTimerPaused) TagStyle.WARNING else TagStyle.SUCCESS)
+                    } else if (item.date.isNotBlank()) {
+                        CortexTag(item.date, TagStyle.WARNING)
+                    }
                 }
                 Text(item.topic, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CortexColors.Text)
                 Text(item.chapter.ifBlank { "General" }, fontSize = 11.sp, color = CortexColors.TextMuted)
@@ -397,12 +447,27 @@ private fun BacklogItemCard(
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(
                     onClick = onDoNow,
-                    colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = when {
+                            isActiveTimer && isTimerPaused -> CortexColors.Warning
+                            isActiveTimer -> CortexColors.Success
+                            else -> CortexColors.Primary
+                        }
+                    ),
                     shape = RoundedCornerShape(9.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
-                    Text("Do Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = when {
+                            isActiveTimer && isTimerPaused -> "Resume"
+                            isActiveTimer -> "Active ↗"
+                            else -> "Do Now"
+                        },
+                        color = if (isActiveTimer) CortexColors.Bg else Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
                 OutlinedButton(
                     onClick = onDismiss,

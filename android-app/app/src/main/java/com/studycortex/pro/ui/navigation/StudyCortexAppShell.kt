@@ -313,6 +313,11 @@ fun StudyCortexAppShell(
                     onPlanTask = { vm.openNewSessionSheet(SessionSheetMode.PLAN) },
                     onGeneratePlan = vm::generateSmartPlan,
                     onSkipPlanItem = vm::skipPlanItem,
+                    onEditPlanItem = { item ->
+                        item.planId?.let { pid ->
+                            appState.plannedSessions.firstOrNull { it.id == pid }?.let(vm::openEditPlanSheet)
+                        }
+                    },
                     onDeletePlanItem = { item ->
                         item.planId?.let { pid -> vm.deletePlannedSessionById(pid, "${item.subj} — ${item.topic}") }
                     },
@@ -327,6 +332,7 @@ fun StudyCortexAppShell(
                     appState = appState,
                     selectedDate = selectedDate,
                     realTodayStr = realTodayStr,
+                    activeSession = activeSession,
                     subTab = studySubTab,
                     onSelectSubTab = vm::selectStudySubTab,
                     onLogNewSession = { vm.openNewSessionSheet(SessionSheetMode.DEFAULT) },

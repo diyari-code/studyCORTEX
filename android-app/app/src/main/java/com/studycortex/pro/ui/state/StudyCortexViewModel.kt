@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -66,9 +67,12 @@ data class SessionSheetState(
     val prefillSubject: String = "",
     val prefillTopic: String = "",
     val prefillChapter: String = "General",
-    val prefillCategory: String = "SCHOOL",
-    val prefillDuration: Int = 45,
+    val prefillCategory: String = "",
+    val prefillPlannedDuration: Int = 45,
+    val prefillActualDuration: Int = 45,
     val prefillType: String = "New learning",
+    val targetDate: String = "",
+    val elapsedSecondsSnapshot: Long = 0L,
     val matchesActiveSession: Boolean = false
 )
 
@@ -331,13 +335,13 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         // Foreground-only 1s ticker — zero background CPU usage!
         viewModelScope.launch {
             combine(activeSession, _isAppForeground) { session, fg -> session to fg }
-                .collect { (session, fg) ->
+                .collectLatest { (session, fg) ->
                     if (session == null) {
                         _liveElapsedSeconds.value = 0L
-                        return@collect
+                        return@collectLatest
                     }
                     refreshElapsedNow(session)
-                    if (!fg || session.isPaused) return@collect
+                    if (!fg || session.isPaused) return@collectLatest
                     while (_isAppForeground.value) {
                         val cur = activeSession.value ?: break
                         if (cur.isPaused) {
@@ -484,8 +488,9 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             prefillTopic = session.topic,
             prefillChapter = session.chapter,
             prefillCategory = session.category,
-            prefillDuration = session.actualMin,
-            prefillType = session.type
+            prefillPlannedDuration = session.plannedMin,
+            prefillActualDuration = session.actualMin,
+            prefillType = NormalizationEngine.canonicalizeSessionType(session.type)
         )
     }
 
@@ -497,24 +502,37 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             prefillTopic = plan.topic,
             prefillChapter = plan.chapter,
             prefillCategory = plan.category,
-            prefillDuration = plan.dur,
-            prefillType = plan.type
+            prefillPlannedDuration = plan.dur,
+            prefillActualDuration = plan.dur,
+            prefillType = NormalizationEngine.canonicalizeSessionType(plan.type)
         )
     }
 
     fun openCompleteTimerSheet() {
-        val active = activeSession.value ?: return
-        val elapsedMin = ((_liveElapsedSeconds.value + 30L) / 60L).toInt().coerceAtLeast(1)
-        _sessionSheet.value = SessionSheetState(
-            mode = SessionSheetMode.COMPLETE,
-            prefillSubject = active.subj,
-            prefillTopic = active.topic,
-            prefillChapter = active.chapter,
-            prefillCategory = active.category,
-            prefillDuration = elapsedMin,
-            prefillType = active.type,
-            matchesActiveSession = true
-        )
+        viewModelScope.launch {
+            val active = activeSession.value ?: prefs.getActiveSession() ?: return@launch
+            val elapsedSec = active.computeElapsedSeconds(
+                nowWallMs = System.currentTimeMillis(),
+                nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                currentBootId = StudyTimerForegroundService.currentBootId(app)
+            )
+            _liveElapsedSeconds.value = elapsedSec
+            val elapsedMin = ((elapsedSec + 30L) / 60L).toInt().coerceIn(1, 1440)
+            val plannedMin = active.plannedMin.coerceIn(1, 1440)
+            _sessionSheet.value = SessionSheetState(
+                mode = SessionSheetMode.COMPLETE,
+                prefillSubject = active.subj,
+                prefillTopic = active.topic,
+                prefillChapter = active.chapter,
+                prefillCategory = active.category,
+                prefillPlannedDuration = plannedMin,
+                prefillActualDuration = elapsedMin,
+                prefillType = NormalizationEngine.canonicalizeSessionType(active.type),
+                targetDate = NormalizationEngine.formatLocalDate(LocalDate.now()),
+                elapsedSecondsSnapshot = elapsedSec,
+                matchesActiveSession = true
+            )
+        }
     }
 
     fun closeSessionSheet() { _sessionSheet.value = null }
@@ -600,17 +618,27 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
     // Timer actions
     fun startStudyTimer(item: SmartPlanEngine.DailyPlanItem) {
         val current = activeSession.value
+        if (current != null && current.matchesTask(item.subj, item.topic, item.planId, item.backlogId)) {
+            if (current.isPaused) {
+                togglePauseTimer()
+            }
+            _currentTab.value = MainTab.HOME
+            return
+        }
         val begin = {
             viewModelScope.launch {
                 val nowWall = System.currentTimeMillis()
                 val nowElapsed = SystemClock.elapsedRealtime()
+                val resolvedCategory = item.category.ifBlank {
+                    NormalizationEngine.inferSubjectCategory(item.subj, appState.value)
+                }.uppercase()
                 val session = ActiveStudySessionState(
                     subj = item.subj,
                     topic = item.topic,
                     chapter = item.chapter.ifBlank { "General" },
-                    category = item.category.ifBlank { "SCHOOL" }.uppercase(),
-                    plannedMin = item.dur.coerceAtLeast(1),
-                    type = item.type.ifBlank { "New learning" },
+                    category = resolvedCategory,
+                    plannedMin = item.dur.coerceIn(1, 1440),
+                    type = NormalizationEngine.canonicalizeSessionType(item.type),
                     planId = item.planId,
                     backlogId = item.backlogId,
                     startWallMs = nowWall,
@@ -626,7 +654,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                 _currentTab.value = MainTab.HOME
             }
         }
-        if (current != null && (current.subj != item.subj || current.topic != item.topic)) {
+        if (current != null) {
             showConfirm(
                 title = "Switch Active Timer?",
                 message = "A session timer is already running for \"${current.subj} — ${current.topic}\". Stop it and start \"${item.subj} — ${item.topic}\" instead?",
@@ -693,7 +721,10 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
 
     fun savePlannedSession(plan: PlannedSession) {
         viewModelScope.launch {
-            repository.savePlannedSession(plan)
+            val updatedTimer = repository.savePlannedSession(plan)
+            if (updatedTimer) {
+                StudyTimerForegroundService.sync(app)
+            }
             _sessionSheet.value = null
         }
     }

@@ -109,6 +109,12 @@ class StudyCortexRepository(
         database.withTransaction {
             val snap = getSnapshot()
             val sanitized = NormalizationEngine.sanitizeBacklogAndLegacyState(snap)
+            sanitized.sessions.forEachIndexed { idx, cleanSes ->
+                if (cleanSes != snap.sessions.getOrNull(idx)) {
+                    dao.upsertSession(cleanSes.toEntity())
+                    changed = true
+                }
+            }
             val rollover = SmartPlanEngine.rolloverMissedPlans(sanitized, realTodayStr)
             if (rollover.changed || sanitized.backlog.size != snap.backlog.size) {
                 dao.clearPlannedSessions()
@@ -141,10 +147,13 @@ class StudyCortexRepository(
             val snap = getSnapshot()
             val prevSession = dao.getSessionById(session.id)?.toDomain()
             val cleanSubj = NormalizationEngine.normalizeSubjectName(session.subject, snap).ifEmpty { session.subject }
+            val cleanSessionDate = cleanDate(session.date).ifEmpty { NormalizationEngine.normalizeWhitespace(session.date) }
             val cleanSession = session.copy(
+                date = cleanSessionDate,
                 subject = cleanSubj,
                 chapter = NormalizationEngine.normalizeWhitespace(session.chapter).ifEmpty { "General" },
-                topic = NormalizationEngine.normalizeWhitespace(session.topic)
+                topic = NormalizationEngine.normalizeWhitespace(session.topic),
+                type = NormalizationEngine.canonicalizeSessionType(session.type)
             )
             dao.upsertSession(cleanSession.toEntity())
 
@@ -249,11 +258,33 @@ class StudyCortexRepository(
             dao.insertRevisions(revisionsNow.map { it.toEntity() })
 
             // Update matching planned sessions & backlog
+            if (prevSession != null) {
+                val prevKey = NormalizationEngine.makeTopicKey(prevSession.subject, prevSession.topic)
+                val prevDate = cleanDate(prevSession.date).ifEmpty { prevSession.date }
+                if (prevKey != studiedKey || prevDate != cleanSession.date) {
+                    val stillStudiedPrev = sessionsNow.any {
+                        cleanDate(it.date) == prevDate &&
+                            NormalizationEngine.makeTopicKey(it.subject, it.topic) == prevKey
+                    }
+                    if (!stillStudiedPrev) {
+                        dao.getAllPlannedSessions().map { it.toDomain() }.forEach { p ->
+                            val pDate = cleanDate(p.date).ifEmpty { p.date }
+                            if (pDate == prevDate &&
+                                NormalizationEngine.makeTopicKey(p.subject, p.topic) == prevKey &&
+                                p.status == "COMPLETED"
+                            ) {
+                                dao.upsertPlannedSession(p.copy(status = "PLANNED").toEntity())
+                            }
+                        }
+                    }
+                }
+            }
             val activePlanId = if (matchesActiveSession) activeSession?.planId else null
             val activeBacklogId = if (matchesActiveSession) activeSession?.backlogId else null
             dao.getAllPlannedSessions().map { it.toDomain() }.forEach { p ->
+                val pDate = cleanDate(p.date).ifEmpty { p.date }
                 if ((activePlanId != null && p.id == activePlanId) ||
-                    (p.date == cleanSession.date && NormalizationEngine.makeTopicKey(p.subject, p.topic) == studiedKey)
+                    (pDate == cleanSession.date && NormalizationEngine.makeTopicKey(p.subject, p.topic) == studiedKey)
                 ) {
                     dao.upsertPlannedSession(p.copy(status = "COMPLETED").toEntity())
                 }
@@ -283,13 +314,15 @@ class StudyCortexRepository(
             dao.deleteSessionById(sessionId)
 
             val sKey = NormalizationEngine.makeTopicKey(session.subject, session.topic)
+            val sDate = cleanDate(session.date).ifEmpty { session.date }
             val sessionsNow = dao.getAllSessions().map { it.toDomain() }
             val stillStudiedOnDate = sessionsNow.any {
-                it.date == session.date && NormalizationEngine.makeTopicKey(it.subject, it.topic) == sKey
+                cleanDate(it.date) == sDate && NormalizationEngine.makeTopicKey(it.subject, it.topic) == sKey
             }
             if (!stillStudiedOnDate) {
                 dao.getAllPlannedSessions().map { it.toDomain() }.forEach { p ->
-                    if (p.date == session.date &&
+                    val pDate = cleanDate(p.date).ifEmpty { p.date }
+                    if (pDate == sDate &&
                         NormalizationEngine.makeTopicKey(p.subject, p.topic) == sKey &&
                         p.status == "COMPLETED"
                     ) {
@@ -320,33 +353,41 @@ class StudyCortexRepository(
         onDataMutated()
     }
 
-    suspend fun savePlannedSession(plan: PlannedSession) {
+    suspend fun savePlannedSession(plan: PlannedSession): Boolean {
         val normDate = NormalizationEngine.normalizeDateStr(plan.date).ifEmpty { NormalizationEngine.formatLocalDate() }
         val todayStr = NormalizationEngine.formatLocalDate()
         var topicKey = ""
+        var cleanSubj = plan.subject
+        var cleanChap = plan.chapter
+        var cleanTopic = plan.topic
+        var cleanCat = plan.category
+        val cleanType = NormalizationEngine.canonicalizeSessionType(plan.type)
+        val cleanDur = plan.dur.coerceAtLeast(1)
         database.withTransaction {
             val snap = getSnapshot()
-            val cleanSubj = NormalizationEngine.normalizeSubjectName(plan.subject, snap).ifEmpty { plan.subject }
-            val cleanChap = NormalizationEngine.normalizeWhitespace(plan.chapter).ifEmpty { "General" }
-            val cleanTopic = NormalizationEngine.normalizeWhitespace(plan.topic)
-            val cleanCat = plan.category.ifBlank { NormalizationEngine.inferSubjectCategory(cleanSubj, snap) }
+            cleanSubj = NormalizationEngine.normalizeSubjectName(plan.subject, snap).ifEmpty { plan.subject }
+            cleanChap = NormalizationEngine.normalizeWhitespace(plan.chapter).ifEmpty { "General" }
+            cleanTopic = NormalizationEngine.normalizeWhitespace(plan.topic)
+            cleanCat = plan.category.ifBlank { NormalizationEngine.inferSubjectCategory(cleanSubj, snap) }
                 .uppercase(java.util.Locale.ROOT)
             topicKey = NormalizationEngine.makeTopicKey(cleanSubj, cleanTopic)
 
             // Replace any other uncompleted duplicate plan for the same topic & date
-            dao.getAllPlannedSessions().map { it.toDomain() }.forEach { existing ->
-                val exDate = NormalizationEngine.normalizeDateStr(existing.date).ifEmpty { existing.date }
-                if (existing.id != plan.id &&
-                    existing.status != "COMPLETED" &&
-                    exDate == normDate &&
-                    NormalizationEngine.makeTopicKey(existing.subject, existing.topic) == topicKey
-                ) {
-                    dao.deletePlannedSessionById(existing.id)
+            if (plan.status != "COMPLETED") {
+                dao.getAllPlannedSessions().map { it.toDomain() }.forEach { existing ->
+                    val exDate = NormalizationEngine.normalizeDateStr(existing.date).ifEmpty { existing.date }
+                    if (existing.id != plan.id &&
+                        existing.status != "COMPLETED" &&
+                        exDate == normDate &&
+                        NormalizationEngine.makeTopicKey(existing.subject, existing.topic) == topicKey
+                    ) {
+                        dao.deletePlannedSessionById(existing.id)
+                    }
                 }
             }
 
             // Re-planning a backlog topic moves it back into active daily plan
-            if (normDate >= todayStr) {
+            if (normDate >= todayStr && plan.status != "COMPLETED") {
                 dao.getAllBacklog().map { it.toDomain() }.forEach { b ->
                     if (NormalizationEngine.makeTopicKey(b.subject, b.topic) == topicKey) {
                         dao.deleteBacklogById(b.id)
@@ -361,7 +402,8 @@ class StudyCortexRepository(
                     subject = cleanSubj,
                     chapter = cleanChap,
                     topic = cleanTopic,
-                    dur = plan.dur.coerceAtLeast(1)
+                    type = cleanType,
+                    dur = cleanDur
                 ).toEntity()
             )
         }
@@ -373,7 +415,25 @@ class StudyCortexRepository(
                 prefs.setSkippedToday(skipped.copy(keys = skipped.keys.filterNot { it == topicKey }))
             }
         }
+        // Sync running active timer metadata if user edited the active planned task
+        val active = prefs.getActiveSession()
+        val updatedActiveTimer = if (active != null && active.planId == plan.id) {
+            prefs.setActiveSession(
+                active.copy(
+                    subj = cleanSubj,
+                    topic = cleanTopic,
+                    chapter = cleanChap,
+                    category = cleanCat,
+                    plannedMin = cleanDur,
+                    type = cleanType
+                )
+            )
+            true
+        } else {
+            false
+        }
         onDataMutated()
+        return updatedActiveTimer
     }
 
     suspend fun deletePlannedSession(planId: String): Boolean {

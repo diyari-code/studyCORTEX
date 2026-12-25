@@ -306,4 +306,123 @@ class BugFixAndUpdateAuditTest {
         assertTrue(AppUpdateManager.isNewerVersion("1.2.0", "v1.3.0"))
         assertFalse(AppUpdateManager.isNewerVersion("1.3.0", "v1.2.0"))
     }
+
+    @Test
+    fun `active timer completion preserves plannedMin separately from elapsed actualMin`() {
+        val active = com.studycortex.pro.domain.model.ActiveStudySessionState(
+            subj = "Foundation Mathematics",
+            topic = "coordinate geometry",
+            chapter = "coordinate geometry",
+            category = "FOUNDATION",
+            plannedMin = 45,
+            type = "Revision",
+            startWallMs = 1_000_000L,
+            lastResumeWallMs = 1_000_000L,
+            lastResumeElapsedRealtimeMs = 10_000L,
+            bootId = 1,
+            accumulatedSeconds = 0L,
+            isPaused = false
+        )
+        // Completed after 7 seconds -> planned remains 45, actual rounds to min 1
+        val sec7 = active.computeElapsedSeconds(1_007_000L, 17_000L, 1)
+        assertEquals(7L, sec7)
+        val actual7 = ((sec7 + 30L) / 60L).toInt().coerceIn(1, 1440)
+        assertEquals(45, active.plannedMin)
+        assertEquals(1, actual7)
+
+        // Completed after 30 minutes -> planned remains 45, actual is 30
+        val sec30m = active.computeElapsedSeconds(2_800_000L, 1_810_000L, 1)
+        val actual30m = ((sec30m + 30L) / 60L).toInt().coerceIn(1, 1440)
+        assertEquals(45, active.plannedMin)
+        assertEquals(30, actual30m)
+    }
+
+    @Test
+    fun `canonicalizeSessionType and legacy sanitizer repair non-canonical session types`() {
+        assertEquals("Revision", NormalizationEngine.canonicalizeSessionType("Revision"))
+        assertEquals("Revision", NormalizationEngine.canonicalizeSessionType("OVERDUE REVISION"))
+        assertEquals("Revision", NormalizationEngine.canonicalizeSessionType("REVISION DUE"))
+        assertEquals("Practice", NormalizationEngine.canonicalizeSessionType("LOW ACCURACY"))
+        assertEquals("New learning", NormalizationEngine.canonicalizeSessionType("BACKLOG"))
+        assertEquals("New learning", NormalizationEngine.canonicalizeSessionType("EXAM FOCUS"))
+        assertEquals("Deep Work", NormalizationEngine.canonicalizeSessionType("Deep Work"))
+        assertEquals("Test Analysis", NormalizationEngine.canonicalizeSessionType("Test Analysis"))
+        assertEquals("New learning", NormalizationEngine.canonicalizeSessionType(""))
+
+        val legacy = AppStateSnapshot(
+            sessions = listOf(
+                StudySession(
+                    id = "s_legacy",
+                    date = "2026-12-5",
+                    category = "SCHOOL",
+                    subject = "Mathematics",
+                    topic = "number system",
+                    type = "BACKLOG",
+                    plannedMin = 45,
+                    actualMin = 30
+                )
+            )
+        )
+        val cleaned = NormalizationEngine.sanitizeBacklogAndLegacyState(legacy)
+        assertEquals("2026-12-05", cleaned.sessions[0].date)
+        assertEquals("New learning", cleaned.sessions[0].type)
+    }
+
+    @Test
+    fun `active timer matchesTask matches by planId backlogId or topicKey safely`() {
+        val timerByPlan = com.studycortex.pro.domain.model.ActiveStudySessionState(
+            subj = "Foundation Mathematics",
+            topic = "coordinate geometry",
+            planId = "plan_1"
+        )
+        assertTrue(timerByPlan.matchesTask("Foundation Mathematics", "coordinate geometry", taskPlanId = "plan_1"))
+        assertFalse(timerByPlan.matchesTask("Foundation Mathematics", "coordinate geometry", taskPlanId = "plan_2"))
+        assertFalse(timerByPlan.matchesTask("Mathematics", "coordinate geometry"))
+
+        val timerByBacklog = com.studycortex.pro.domain.model.ActiveStudySessionState(
+            subj = "Mathematics",
+            topic = "number system",
+            backlogId = "b_1"
+        )
+        assertTrue(timerByBacklog.matchesTask("Mathematics", "number system", taskBacklogId = "b_1"))
+        assertFalse(timerByBacklog.matchesTask("Mathematics", "number system", taskBacklogId = "b_2"))
+    }
+
+    @Test
+    fun `report analytics normalizes non-padded dates for home metrics and allocation`() {
+        val state = AppStateSnapshot(
+            sessions = listOf(
+                StudySession(
+                    id = "s1",
+                    date = "2026-12-5",
+                    category = "FOUNDATION",
+                    subject = "Foundation Mathematics",
+                    topic = "coordinate geometry",
+                    type = "Revision",
+                    plannedMin = 45,
+                    actualMin = 30,
+                    understanding = 4
+                )
+            ),
+            plannedSessions = listOf(
+                PlannedSession(
+                    id = "p1",
+                    date = "2026-12-5",
+                    category = "SCHOOL",
+                    subject = "Mathematics",
+                    topic = "circles",
+                    dur = 45,
+                    status = "PLANNED"
+                )
+            )
+        )
+        val alloc = com.studycortex.pro.domain.engine.ReportAnalyticsEngine.computeStudyAllocation(state, "2026-12-05")
+        assertEquals(90, alloc.plannedMinutes)
+        assertEquals(30, alloc.actualMinutes)
+        assertEquals(-60, alloc.gapMinutes)
+
+        val home = com.studycortex.pro.domain.engine.ReportAnalyticsEngine.computeHomeMetrics(state, "2026-12-05")
+        assertEquals(30, home.actualMinutes)
+        assertEquals(30, home.foundationMinutes)
+    }
 }

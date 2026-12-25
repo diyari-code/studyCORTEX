@@ -69,8 +69,11 @@ object ReportAnalyticsEngine {
         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     )
 
+    private fun normDate(raw: String): String = NormalizationEngine.normalizeDateStr(raw).ifEmpty { raw.trim() }
+
     fun computeHomeMetrics(state: AppStateSnapshot, dateStr: String): HomeMetrics {
-        val daySessions = state.sessions.filter { it.date == dateStr }
+        val normTarget = normDate(dateStr)
+        val daySessions = state.sessions.filter { normDate(it.date) == normTarget }
         var actual = 0
         var qTot = 0.0
         var qCor = 0.0
@@ -91,7 +94,7 @@ object ReportAnalyticsEngine {
             }
         }
 
-        state.problems.filter { it.date == dateStr }.forEach { p ->
+        state.problems.filter { normDate(it.date) == normTarget }.forEach { p ->
             qTot += 1.0
             qCor += when (p.result) {
                 "A", "R" -> 1.0
@@ -101,7 +104,7 @@ object ReportAnalyticsEngine {
             }
         }
 
-        state.tests.filter { it.date == dateStr }.forEach { t ->
+        state.tests.filter { normDate(it.date) == normTarget }.forEach { t ->
             if (t.qAttempted > 0) {
                 qTot += t.qAttempted
                 qCor += t.qCorrect.coerceIn(0, t.qAttempted)
@@ -112,7 +115,7 @@ object ReportAnalyticsEngine {
         val goalPct = min(100, round((actual.toDouble() / goalMin) * 100.0).toInt())
         val accuracyPct = if (qTot > 0.0) min(100, round((qCor / qTot) * 100.0).toInt()) else null
         val avgUnd = if (daySessions.isNotEmpty()) undTot / daySessions.size else 0.0
-        val revDone = RevisionEngine.countCompletedRevisionsForDate(state.revisions, state.sessions, dateStr)
+        val revDone = RevisionEngine.countCompletedRevisionsForDate(state.revisions, state.sessions, normTarget)
 
         return HomeMetrics(
             actualMinutes = actual,
@@ -128,13 +131,14 @@ object ReportAnalyticsEngine {
     }
 
     fun computeStudyAllocation(state: AppStateSnapshot, dateStr: String): StudyAllocation {
+        val normTarget = normDate(dateStr)
         var planned = 0
         var actual = 0
-        state.sessions.filter { it.date == dateStr }.forEach { s ->
+        state.sessions.filter { normDate(it.date) == normTarget }.forEach { s ->
             planned += s.plannedMin
             actual += s.actualMin
         }
-        state.plannedSessions.filter { it.date == dateStr && it.status != "COMPLETED" }.forEach { p ->
+        state.plannedSessions.filter { normDate(it.date) == normTarget && it.status != "COMPLETED" }.forEach { p ->
             planned += p.dur
         }
         val maxVal = max(max(planned, actual), 1)

@@ -97,6 +97,7 @@ fun HomeScreen(
     onPlanTask: () -> Unit,
     onGeneratePlan: () -> Unit,
     onSkipPlanItem: (SmartPlanEngine.DailyPlanItem) -> Unit,
+    onEditPlanItem: (SmartPlanEngine.DailyPlanItem) -> Unit = {},
     onDeletePlanItem: (SmartPlanEngine.DailyPlanItem) -> Unit,
     onStartTimer: (SmartPlanEngine.DailyPlanItem) -> Unit,
     onOpenRevisionRecall: (RevisionItem) -> Unit,
@@ -227,10 +228,16 @@ fun HomeScreen(
             }
         } else {
             items(dailyPlan, key = { "plan_${it.subj}_${it.topic}_${it.planId ?: it.revId ?: it.backlogId}" }) { item ->
+                val matchesTimer = !item.completed &&
+                    activeSession?.matchesTask(item.subj, item.topic, item.planId, item.backlogId) == true
                 PlanItemCard(
                     item = item,
+                    isActiveTimer = matchesTimer,
+                    isTimerPaused = matchesTimer && activeSession?.isPaused == true,
                     onSkip = { onSkipPlanItem(item) },
+                    onEdit = if (!item.completed && item.planId != null) { { onEditPlanItem(item) } } else null,
                     onDelete = if (item.planId != null) { { onDeletePlanItem(item) } } else null,
+                    onCompleteActive = onCompleteTimer,
                     onStart = {
                         if (item.revId != null) {
                             val revObj = appState.revisions.firstOrNull { it.id == item.revId }
@@ -423,14 +430,20 @@ private fun ActiveTimerConsole(
 @Composable
 private fun PlanItemCard(
     item: SmartPlanEngine.DailyPlanItem,
+    isActiveTimer: Boolean = false,
+    isTimerPaused: Boolean = false,
     onSkip: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onCompleteActive: () -> Unit = {},
     onStart: () -> Unit
 ) {
     val isRev = item.revId != null
     val isOverdue = item.type == "OVERDUE REVISION"
     val borderColor = when {
         item.completed -> CortexColors.SuccessBorder
+        isActiveTimer && isTimerPaused -> CortexColors.WarningBorder
+        isActiveTimer -> CortexColors.PrimaryBorder
         isOverdue -> CortexColors.DangerBorder
         else -> CortexColors.Border
     }
@@ -439,16 +452,23 @@ private fun PlanItemCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     CortexTag(item.subj, categoryTagStyle(item.category))
-                    CortexTag(
-                        text = item.type,
-                        style = when {
-                            item.completed -> TagStyle.SUCCESS
-                            isOverdue -> TagStyle.DANGER
-                            isRev -> TagStyle.WARNING
-                            item.type == "BACKLOG" -> TagStyle.NEUTRAL
-                            else -> TagStyle.PRIMARY
-                        }
-                    )
+                    if (isActiveTimer && !item.completed) {
+                        CortexTag(
+                            text = if (isTimerPaused) "PAUSED" else "LIVE",
+                            style = if (isTimerPaused) TagStyle.WARNING else TagStyle.SUCCESS
+                        )
+                    } else {
+                        CortexTag(
+                            text = item.type,
+                            style = when {
+                                item.completed -> TagStyle.SUCCESS
+                                isOverdue -> TagStyle.DANGER
+                                isRev -> TagStyle.WARNING
+                                item.type == "BACKLOG" -> TagStyle.NEUTRAL
+                                else -> TagStyle.PRIMARY
+                            }
+                        )
+                    }
                 }
                 Text(
                     text = item.topic,
@@ -465,15 +485,27 @@ private fun PlanItemCard(
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
-                        onClick = onStart,
-                        colors = ButtonDefaults.buttonColors(containerColor = if (isRev) CortexColors.Warning else CortexColors.Primary),
+                        onClick = if (isActiveTimer && !isTimerPaused) onCompleteActive else onStart,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when {
+                                isActiveTimer && isTimerPaused -> CortexColors.Warning
+                                isActiveTimer -> CortexColors.Success
+                                isRev -> CortexColors.Warning
+                                else -> CortexColors.Primary
+                            }
+                        ),
                         shape = RoundedCornerShape(9.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
                         Text(
-                            text = if (isRev) "Recall" else "Start",
-                            color = if (isRev) CortexColors.Bg else Color.White,
+                            text = when {
+                                isActiveTimer && isTimerPaused -> "Resume"
+                                isActiveTimer -> "Complete"
+                                isRev -> "Recall"
+                                else -> "Start"
+                            },
+                            color = if (isActiveTimer || isRev) CortexColors.Bg else Color.White,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -486,6 +518,14 @@ private fun PlanItemCard(
                             color = CortexColors.TextMuted,
                             modifier = Modifier.clickable(onClick = onSkip).padding(horizontal = 4.dp, vertical = 2.dp)
                         )
+                        if (onEdit != null) {
+                            CortexIconActionButton(
+                                isDanger = false,
+                                contentDescription = "Edit planned task",
+                                onClick = onEdit,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                         if (onDelete != null) {
                             CortexIconActionButton(
                                 isDanger = true,

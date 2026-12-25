@@ -78,33 +78,46 @@ fun SessionBottomSheet(
     val isEdit = sheetState.mode == SessionSheetMode.EDIT && edit != null
     val isComplete = sheetState.mode == SessionSheetMode.COMPLETE
 
+    val rawInitialSubject = edit?.subject ?: editPlan?.subject ?: sheetState.prefillSubject
+    val rawInitialCategory = edit?.category ?: editPlan?.category ?: sheetState.prefillCategory
+
     var category by remember(sheetState) {
-        mutableStateOf((edit?.category ?: editPlan?.category ?: sheetState.prefillCategory).ifBlank { "SCHOOL" }.uppercase())
+        val resolved = rawInitialCategory.ifBlank {
+            if (rawInitialSubject.isNotBlank()) NormalizationEngine.inferSubjectCategory(rawInitialSubject, appState)
+            else "SCHOOL"
+        }.uppercase()
+        mutableStateOf(resolved)
     }
-    val categorySubjects = remember(category, appState) {
+    var subject by remember(sheetState) {
+        val defaults = NormalizationEngine.SUBJECT_CATEGORIES[category].orEmpty()
+        mutableStateOf(rawInitialSubject.ifBlank { defaults.firstOrNull() ?: "Mathematics" })
+    }
+    val categorySubjects = remember(category, appState, subject) {
         val defaults = NormalizationEngine.SUBJECT_CATEGORIES[category].orEmpty()
         val extra = NormalizationEngine.getKnownSubjects(appState).filter { subj ->
             NormalizationEngine.inferSubjectCategory(subj, appState) == category
         }
-        (defaults + extra).distinctBy { it.lowercase() }.ifEmpty { NormalizationEngine.DEFAULT_SUBJECTS_FLAT }
+        val combined = (defaults + extra).distinctBy { it.lowercase() }.ifEmpty { NormalizationEngine.DEFAULT_SUBJECTS_FLAT }
+        if (subject.isNotBlank() && combined.none { it.equals(subject, ignoreCase = true) }) {
+            combined + subject
+        } else {
+            combined
+        }
     }
 
-    var subject by remember(sheetState) {
-        val initial = (edit?.subject ?: editPlan?.subject ?: sheetState.prefillSubject)
-            .ifBlank { categorySubjects.firstOrNull() ?: "Mathematics" }
-        mutableStateOf(initial)
-    }
     var chapter by remember(sheetState) {
         mutableStateOf(edit?.chapter ?: editPlan?.chapter ?: sheetState.prefillChapter.ifBlank { "General" })
     }
     var topic by remember(sheetState) { mutableStateOf(edit?.topic ?: editPlan?.topic ?: sheetState.prefillTopic) }
     var sessionType by remember(sheetState) {
-        mutableStateOf(edit?.type ?: editPlan?.type ?: sheetState.prefillType.ifBlank { "New learning" })
+        mutableStateOf(NormalizationEngine.canonicalizeSessionType(edit?.type ?: editPlan?.type ?: sheetState.prefillType))
     }
     var plannedMinStr by remember(sheetState) {
-        mutableStateOf((edit?.plannedMin ?: editPlan?.dur ?: sheetState.prefillDuration).toString())
+        mutableStateOf((edit?.plannedMin ?: editPlan?.dur ?: sheetState.prefillPlannedDuration).toString())
     }
-    var actualMinStr by remember(sheetState) { mutableStateOf((edit?.actualMin ?: sheetState.prefillDuration).toString()) }
+    var actualMinStr by remember(sheetState) {
+        mutableStateOf((edit?.actualMin ?: sheetState.prefillActualDuration).toString())
+    }
     var understanding by remember(sheetState) { mutableIntStateOf(edit?.understanding ?: 4) }
     var qAttemptedStr by remember(sheetState) { mutableStateOf((edit?.qAttempted ?: 0).toString()) }
     var qCorrectStr by remember(sheetState) { mutableStateOf((edit?.qCorrect ?: 0).toString()) }
@@ -115,6 +128,8 @@ fun SessionBottomSheet(
         mutableStateOf(isEdit && ((edit?.qAttempted ?: 0) > 0 || (edit?.notes ?: "").isNotBlank() || (edit?.qHints ?: 0) > 0))
     }
     var errorMsg by remember(sheetState) { mutableStateOf("") }
+
+    val effectiveDate = edit?.date ?: editPlan?.date ?: sheetState.targetDate.ifBlank { selectedDate }
 
     val topicSuggestions = remember(subject, appState.syllabus) {
         appState.syllabus
@@ -131,7 +146,7 @@ fun SessionBottomSheet(
         else -> "Log Study Session"
     }
 
-    val sessionTypes = listOf("New learning", "Practice", "Revision", "Deep Work", "Test Analysis")
+    val sessionTypes = NormalizationEngine.SESSION_TYPES
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -161,7 +176,15 @@ fun SessionBottomSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
-            Text("Date: ${edit?.date ?: editPlan?.date ?: selectedDate}", fontSize = 11.5.sp, color = CortexColors.TextMuted)
+            Text(
+                text = if (isComplete) {
+                    "Date: $effectiveDate • Planned: ${sheetState.prefillPlannedDuration}m • Timer: ${NormalizationEngine.formatTimerSeconds(sheetState.elapsedSecondsSnapshot)}"
+                } else {
+                    "Date: $effectiveDate"
+                },
+                fontSize = 11.5.sp,
+                color = CortexColors.TextMuted
+            )
 
             // Category chips
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -245,7 +268,7 @@ fun SessionBottomSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = plannedMinStr,
-                    onValueChange = { plannedMinStr = it.filter { ch -> ch.isDigit() } },
+                    onValueChange = { plannedMinStr = it.filter { ch -> ch.isDigit() }.take(4); errorMsg = "" },
                     label = { Text("Planned (min)", fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -256,7 +279,7 @@ fun SessionBottomSheet(
                 if (!isPlan) {
                     OutlinedTextField(
                         value = actualMinStr,
-                        onValueChange = { actualMinStr = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = { actualMinStr = it.filter { ch -> ch.isDigit() }.take(4); errorMsg = "" },
                         label = { Text("Actual (min)", fontSize = 12.sp) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -406,12 +429,16 @@ fun SessionBottomSheet(
                             errorMsg = "Please enter a topic name."
                             return@Button
                         }
-                        val planned = (plannedMinStr.toIntOrNull() ?: 45).coerceAtLeast(1)
+                        val planned = plannedMinStr.toIntOrNull()
+                        if (planned == null || planned !in 1..1440) {
+                            errorMsg = "Planned duration must be between 1 and 1440 minutes."
+                            return@Button
+                        }
                         if (isPlan) {
                             onSavePlan(
                                 PlannedSession(
                                     id = editPlan?.id ?: NormalizationEngine.generateId("plan"),
-                                    date = editPlan?.date ?: selectedDate,
+                                    date = effectiveDate,
                                     category = category,
                                     subject = subject,
                                     chapter = chapter.trim().ifEmpty { "General" },
@@ -423,7 +450,11 @@ fun SessionBottomSheet(
                             )
                             return@Button
                         }
-                        val actual = (actualMinStr.toIntOrNull() ?: planned).coerceAtLeast(1)
+                        val actual = actualMinStr.toIntOrNull()
+                        if (actual == null || actual !in 1..1440) {
+                            errorMsg = "Actual duration must be between 1 and 1440 minutes."
+                            return@Button
+                        }
                         val qAtt = qAttemptedStr.toIntOrNull() ?: 0
                         val qCor = qCorrectStr.toIntOrNull() ?: 0
                         if (qCor > qAtt) {
@@ -434,7 +465,7 @@ fun SessionBottomSheet(
                         onSaveSession(
                             StudySession(
                                 id = edit?.id ?: NormalizationEngine.generateId("ses"),
-                                date = edit?.date ?: selectedDate,
+                                date = effectiveDate,
                                 category = category,
                                 subject = subject,
                                 chapter = chapter.trim().ifEmpty { "General" },
