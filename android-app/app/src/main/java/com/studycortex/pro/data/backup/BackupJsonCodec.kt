@@ -9,6 +9,8 @@ import com.studycortex.pro.domain.model.DoubtItem
 import com.studycortex.pro.domain.model.ExamItem
 import com.studycortex.pro.domain.model.GoalItem
 import com.studycortex.pro.domain.model.MistakeEntry
+import com.studycortex.pro.domain.model.MockTest
+import com.studycortex.pro.domain.model.MockTestAttempt
 import com.studycortex.pro.domain.model.PlannedSession
 import com.studycortex.pro.domain.model.ProblemLog
 import com.studycortex.pro.domain.model.RevisionItem
@@ -22,6 +24,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -51,8 +54,11 @@ object BackupJsonCodec {
         val root = prettyJson.parseToJsonElement(rawJson)
         require(root is JsonObject) { "Invalid backup file: root JSON must be an object." }
 
-        val hasRecognizedKey = listOf("syllabus", "sessions", "exams", "tests", "revisions", "problems", "goals")
-            .any { root[it] is JsonArray }
+        val hasRecognizedKey = listOf(
+            "syllabus", "sessions", "plannedSessions", "exams", "tests",
+            "revisions", "problems", "goals", "mistakes", "doubts",
+            "backlog", "mockTests", "mockAttempts"
+        ).any { root[it] is JsonArray }
         require(hasRecognizedKey) { "Invalid StudyCORTEX backup file: missing data arrays." }
 
         val settingsObj = root["settings"] as? JsonObject
@@ -221,6 +227,14 @@ object BackupJsonCodec {
             )
         }
 
+        val mockTests = root.arrayOf("mockTests").mapNotNull { el ->
+            runCatching { prettyJson.decodeFromJsonElement<MockTest>(el) }.getOrNull()
+        }
+
+        val mockAttempts = root.arrayOf("mockAttempts").mapNotNull { el ->
+            runCatching { prettyJson.decodeFromJsonElement<MockTestAttempt>(el) }.getOrNull()
+        }
+
         val skippedObj = root["skippedToday"] as? JsonObject
         val skippedKeys = (skippedObj?.get("keys") as? JsonArray)?.mapNotNull { it.asString().takeIf { s -> s.isNotBlank() } } ?: emptyList()
         val skipped = SkippedTodayState(
@@ -242,6 +256,8 @@ object BackupJsonCodec {
                 tests = tests,
                 exams = exams,
                 goals = goals,
+                mockTests = mockTests,
+                mockAttempts = mockAttempts,
                 skippedToday = skipped
             )
         )
@@ -288,6 +304,8 @@ object BackupJsonCodec {
             tests = mergedTests,
             exams = mergeById(current.exams, imported.exams) { it.id },
             goals = mergeById(current.goals, imported.goals) { it.id },
+            mockTests = mergeById(current.mockTests, imported.mockTests) { it.id },
+            mockAttempts = mergeById(current.mockAttempts, imported.mockAttempts) { it.id },
             skippedToday = current.skippedToday
         )
     }

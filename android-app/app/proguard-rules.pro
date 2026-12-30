@@ -44,3 +44,9 @@
 # Keep in-app auto-updater models, receivers & generated serializers
 -keep class com.studycortex.pro.data.update.** { *; }
 -keep,includedescriptorclasses class com.studycortex.pro.data.update.**$$serializer { *; }
+
+# Keep offline JLaTeXMath engine, font XML mappings & Greek symbol registrations under R8
+-keep class ru.noties.jlatexmath.** { *; }
+-keep class org.scilab.forge.jlatexmath.** { *; }
+-dontwarn org.scilab.forge.jlatexmath.**
+-dontwarn ru.noties.jlatexmath.**

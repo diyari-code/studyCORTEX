@@ -224,5 +224,7 @@ data class AppStateSnapshot(
     val tests: List<TestRecord> = emptyList(),
     val exams: List<ExamItem> = emptyList(),
     val goals: List<GoalItem> = emptyList(),
+    val mockTests: List<MockTest> = emptyList(),
+    val mockAttempts: List<MockTestAttempt> = emptyList(),
     val skippedToday: SkippedTodayState = SkippedTodayState()
 )

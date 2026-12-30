@@ -33,8 +33,8 @@ android {
         applicationId = "com.studycortex.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -125,6 +125,8 @@ dependencies {
     implementation("androidx.glance:glance-material3:1.1.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("ru.noties:jlatexmath-android:0.2.0")
+    implementation("ru.noties:jlatexmath-android-font-greek:0.2.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

@@ -17,15 +17,22 @@ import com.studycortex.pro.data.update.ReleaseInfo
 import com.studycortex.pro.data.update.UpdateUiState
 import com.studycortex.pro.worker.DailyReminderWorker
 import com.studycortex.pro.domain.engine.ExamReadinessEngine
+import com.studycortex.pro.domain.engine.MockTestEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
 import com.studycortex.pro.domain.engine.SmartPlanEngine
+import com.studycortex.pro.domain.model.ActiveMockSessionState
 import com.studycortex.pro.domain.model.ActiveStudySessionState
 import com.studycortex.pro.domain.model.AppStateSnapshot
 import com.studycortex.pro.domain.model.DoubtItem
 import com.studycortex.pro.domain.model.ExamItem
 import com.studycortex.pro.domain.model.GoalItem
 import com.studycortex.pro.domain.model.MistakeEntry
+import com.studycortex.pro.domain.model.MockQuestion
+import com.studycortex.pro.domain.model.MockQuestionResponse
+import com.studycortex.pro.domain.model.MockRunModes
+import com.studycortex.pro.domain.model.MockTest
+import com.studycortex.pro.domain.model.MockTestAttempt
 import com.studycortex.pro.domain.model.PlannedSession
 import com.studycortex.pro.domain.model.ProblemLog
 import com.studycortex.pro.domain.model.RevisionItem
@@ -45,6 +52,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.FileInputStream
 import java.time.LocalDate
@@ -56,7 +65,7 @@ enum class StudySubTab { LOGS, BACKLOG }
 
 enum class RevSubTab { DUE, UPCOMING }
 
-enum class HubSubTab { PROBLEMS, TESTS, MISTAKES, DOUBTS, CALENDAR, REPORTS }
+enum class HubSubTab { PROBLEMS, MOCK_TESTS, TESTS, MISTAKES, DOUBTS, CALENDAR, REPORTS }
 
 enum class SessionSheetMode { DEFAULT, PLAN, COMPLETE, EDIT }
 
@@ -106,6 +115,11 @@ data class DoubtSheetState(
 
 data class GoalSheetState(
     val editing: GoalItem? = null
+)
+
+data class MockStartSheetState(
+    val mockTest: MockTest,
+    val initialMode: String = MockRunModes.EXAM
 )
 
 data class AlertState(
@@ -184,6 +198,32 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
     private val _goalSheet = MutableStateFlow<GoalSheetState?>(null)
     val goalSheet: StateFlow<GoalSheetState?> = _goalSheet.asStateFlow()
 
+    // Mock Test Engine states
+    private val _mockHistorySubTab = MutableStateFlow(false)
+    val mockHistorySubTab: StateFlow<Boolean> = _mockHistorySubTab.asStateFlow()
+
+    private val _showImportMockSheet = MutableStateFlow(false)
+    val showImportMockSheet: StateFlow<Boolean> = _showImportMockSheet.asStateFlow()
+
+    private val _mockStartSheet = MutableStateFlow<MockStartSheetState?>(null)
+    val mockStartSheet: StateFlow<MockStartSheetState?> = _mockStartSheet.asStateFlow()
+
+    private val _activeMockSession = MutableStateFlow<ActiveMockSessionState?>(null)
+    val activeMockSession: StateFlow<ActiveMockSessionState?> = _activeMockSession.asStateFlow()
+
+    private val _isMockRunnerOpen = MutableStateFlow(false)
+    val isMockRunnerOpen: StateFlow<Boolean> = _isMockRunnerOpen.asStateFlow()
+
+    private val _liveMockElapsedSeconds = MutableStateFlow(0L)
+    val liveMockElapsedSeconds: StateFlow<Long> = _liveMockElapsedSeconds.asStateFlow()
+
+    private val _practiceMistakeSavedQIds = MutableStateFlow<Set<String>>(emptySet())
+    val practiceMistakeSavedQIds: StateFlow<Set<String>> = _practiceMistakeSavedQIds.asStateFlow()
+
+    private val _viewingMockAttemptTarget = MutableStateFlow<MockTestAttempt?>(null)
+    private val mockPersistMutex = Mutex()
+    private val mockSubmitMutex = Mutex()
+
     private val _showSettingsSheet = MutableStateFlow(false)
     val showSettingsSheet: StateFlow<Boolean> = _showSettingsSheet.asStateFlow()
 
@@ -225,6 +265,14 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         SharingStarted.Eagerly,
         AppStateSnapshot()
     )
+
+    val viewingMockAttempt: StateFlow<MockTestAttempt?> = combine(
+        appState,
+        _viewingMockAttemptTarget
+    ) { state, target ->
+        if (target == null) null
+        else state.mockAttempts.firstOrNull { it.id == target.id } ?: target
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val activeSession: StateFlow<ActiveStudySessionState?> = prefs.activeSessionFlow.stateIn(
         viewModelScope,
@@ -294,7 +342,11 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val hasAnyOpenOverlay: Boolean
-        get() = _showSearchOverlay.value ||
+        get() = _isMockRunnerOpen.value ||
+            _viewingMockAttemptTarget.value != null ||
+            _showImportMockSheet.value ||
+            _mockStartSheet.value != null ||
+            _showSearchOverlay.value ||
             _showSettingsSheet.value ||
             _sessionSheet.value != null ||
             _revEvalTarget.value != null ||
@@ -315,6 +367,11 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                 refreshElapsedNow(active)
                 StudyTimerForegroundService.sync(app)
             }
+            val savedMock = prefs.getActiveMockSession()
+            if (savedMock != null) {
+                _activeMockSession.value = savedMock
+                refreshMockElapsedNow(savedMock)
+            }
             AppUpdateManager.cleanupStaleApks(app)
             restoreCachedUpdateStateOffline()
             val now = System.currentTimeMillis()
@@ -332,7 +389,7 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
-        // Foreground-only 1s ticker — zero background CPU usage!
+        // Foreground-only 1s study timer ticker — zero background CPU usage!
         viewModelScope.launch {
             combine(activeSession, _isAppForeground) { session, fg -> session to fg }
                 .collectLatest { (session, fg) ->
@@ -353,6 +410,33 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
         }
+
+        // Foreground-only 1s mock test ticker with Exam auto-submit at 00:00
+        viewModelScope.launch {
+            combine(_activeMockSession, _isAppForeground, _isMockRunnerOpen) { mockSes, fg, runnerOpen ->
+                Triple(mockSes, fg, runnerOpen)
+            }.collectLatest { (mockSes, fg, runnerOpen) ->
+                if (mockSes == null) {
+                    _liveMockElapsedSeconds.value = 0L
+                    return@collectLatest
+                }
+                refreshMockElapsedNow(mockSes)
+                if (!fg || mockSes.isPaused) return@collectLatest
+                while (_isAppForeground.value) {
+                    val cur = _activeMockSession.value ?: break
+                    if (cur.isPaused) {
+                        refreshMockElapsedNow(cur)
+                        break
+                    }
+                    val elapsed = refreshMockElapsedNow(cur)
+                    if (runnerOpen && cur.mode == MockRunModes.EXAM && elapsed >= cur.durationSec) {
+                        submitActiveMockTest(autoSubmittedByTimer = true)
+                        break
+                    }
+                    delay(1000L)
+                }
+            }
+        }
     }
 
     private fun refreshElapsedNow(session: ActiveStudySessionState) {
@@ -363,11 +447,22 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    private fun refreshMockElapsedNow(session: ActiveMockSessionState): Long {
+        val elapsed = session.computeElapsedSeconds(
+            nowWallMs = System.currentTimeMillis(),
+            nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+            currentBootId = StudyTimerForegroundService.currentBootId(app)
+        )
+        _liveMockElapsedSeconds.value = elapsed
+        return elapsed
+    }
+
     fun setAppForeground(foreground: Boolean) {
         _isAppForeground.value = foreground
         if (foreground) {
             onResumeDateCheck()
             activeSession.value?.let { refreshElapsedNow(it) }
+            _activeMockSession.value?.let { refreshMockElapsedNow(it) }
             val uState = _updateUiState.value
             if (pendingAutoInstallAfterPermission && AppUpdateManager.canInstallPackages(app)) {
                 pendingAutoInstallAfterPermission = false
@@ -422,6 +517,10 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         return when {
             _alertState.value != null -> { _alertState.value = null; true }
             _confirmState.value != null -> { _confirmState.value = null; true }
+            _isMockRunnerOpen.value -> { minimizeActiveMockRunner(); true }
+            _viewingMockAttemptTarget.value != null -> { _viewingMockAttemptTarget.value = null; true }
+            _showImportMockSheet.value -> { _showImportMockSheet.value = false; true }
+            _mockStartSheet.value != null -> { _mockStartSheet.value = null; true }
             _showSearchOverlay.value -> { _showSearchOverlay.value = false; _searchQuery.value = ""; true }
             _showSettingsSheet.value -> { _showSettingsSheet.value = false; true }
             _sessionSheet.value != null -> { _sessionSheet.value = null; true }
@@ -594,6 +693,11 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
             ReportAnalyticsEngine.SearchCategory.TEST,
             ReportAnalyticsEngine.SearchCategory.EXAM -> {
                 _hubSubTab.value = HubSubTab.TESTS
+                _currentTab.value = MainTab.HUB
+            }
+            ReportAnalyticsEngine.SearchCategory.MOCK_TEST -> {
+                _mockHistorySubTab.value = false
+                _hubSubTab.value = HubSubTab.MOCK_TESTS
                 _currentTab.value = MainTab.HUB
             }
             ReportAnalyticsEngine.SearchCategory.MISTAKE -> {
@@ -1084,6 +1188,10 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
                 viewModelScope.launch {
                     app.backupVault.createPreResetSafetyPoint()
                     repository.resetAllData()
+                    _activeMockSession.value = null
+                    _isMockRunnerOpen.value = false
+                    _viewingMockAttemptTarget.value = null
+                    _practiceMistakeSavedQIds.value = emptySet()
                     StudyTimerForegroundService.stop(app)
                     _restorePoints.value = app.backupVault.listRestorePoints()
                     _showSettingsSheet.value = false
@@ -1418,6 +1526,424 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
         _dismissedBannerTag.value = tagName
         if (skipPermanently) {
             viewModelScope.launch { prefs.setSkippedUpdateTag(tagName) }
+        }
+    }
+
+    // ==================== MOCK TEST ENGINE ACTIONS ====================
+
+    fun selectMockHistorySubTab(showHistory: Boolean) {
+        _mockHistorySubTab.value = showHistory
+    }
+
+    fun openImportMockSheet() {
+        _showImportMockSheet.value = true
+    }
+
+    fun closeImportMockSheet() {
+        _showImportMockSheet.value = false
+    }
+
+    fun saveImportedMockTest(mockTest: MockTest, openStartImmediately: Boolean) {
+        viewModelScope.launch {
+            repository.saveOrUpdateMockTest(mockTest)
+            _showImportMockSheet.value = false
+            _mockHistorySubTab.value = false
+            if (openStartImmediately) {
+                _mockStartSheet.value = MockStartSheetState(mockTest, MockRunModes.EXAM)
+            }
+        }
+    }
+
+    fun openMockStartSheet(mockTest: MockTest, initialMode: String = MockRunModes.EXAM) {
+        _mockStartSheet.value = MockStartSheetState(mockTest, initialMode)
+    }
+
+    fun closeMockStartSheet() {
+        _mockStartSheet.value = null
+    }
+
+    private fun persistActiveMockAsync(state: ActiveMockSessionState?) {
+        viewModelScope.launch {
+            mockPersistMutex.withLock {
+                // Always write the freshest in-memory snapshot so out-of-order jobs never clobber edits
+                prefs.setActiveMockSession(_activeMockSession.value ?: state.takeIf { _activeMockSession.value != null })
+            }
+        }
+    }
+
+    fun launchMockSession(
+        mockTest: MockTest,
+        mode: String,
+        durationMin: Int,
+        shuffleQuestions: Boolean,
+        subsetQuestions: List<MockQuestion>? = null,
+        titleSuffix: String = ""
+    ) {
+        val startNew = {
+            val baseQuestions = subsetQuestions ?: mockTest.questions
+            val orderedQuestions = if (shuffleQuestions) baseQuestions.shuffled() else baseQuestions
+            if (orderedQuestions.isEmpty()) {
+                showAlert("Empty Test", "This mock test has no questions to run.")
+            } else {
+                val nowWall = System.currentTimeMillis()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val cleanMode = if (mode == MockRunModes.PRACTICE) MockRunModes.PRACTICE else MockRunModes.EXAM
+                val effectiveTitle = if (titleSuffix.isNotBlank()) "${mockTest.title} ($titleSuffix)" else mockTest.title
+                val newSession = ActiveMockSessionState(
+                    sessionId = NormalizationEngine.generateId("mses"),
+                    mockTestId = mockTest.id,
+                    titleSnapshot = effectiveTitle,
+                    subjectSnapshot = mockTest.subject,
+                    categorySnapshot = mockTest.category,
+                    mode = cleanMode,
+                    durationSec = (durationMin.coerceIn(1, 360) * 60L),
+                    defaultPositiveMarks = mockTest.positiveMarks,
+                    defaultNegativeMarks = mockTest.negativeMarks,
+                    isSubsetRetry = subsetQuestions != null,
+                    questionsSnapshot = orderedQuestions,
+                    responses = emptyMap(),
+                    currentIndex = 0,
+                    startWallMs = nowWall,
+                    lastResumeWallMs = nowWall,
+                    lastResumeElapsedRealtimeMs = nowElapsed,
+                    bootId = StudyTimerForegroundService.currentBootId(app),
+                    accumulatedSeconds = 0L,
+                    isPaused = false
+                )
+                _mockStartSheet.value = null
+                _viewingMockAttemptTarget.value = null
+                _practiceMistakeSavedQIds.value = emptySet()
+                _activeMockSession.value = newSession
+                _liveMockElapsedSeconds.value = 0L
+                _isMockRunnerOpen.value = true
+                persistActiveMockAsync(newSession)
+            }
+        }
+
+        val existing = _activeMockSession.value
+        if (existing != null) {
+            showConfirm(
+                title = "Replace Active Mock Test?",
+                message = "\"${existing.titleSnapshot}\" (${existing.answeredCount}/${existing.questionsSnapshot.size} answered) is still in progress. Discard it and start \"${mockTest.title}\"?",
+                confirmLabel = "Replace & Start",
+                isDestructive = true
+            ) { startNew() }
+        } else {
+            startNew()
+        }
+    }
+
+    fun resumeActiveMock() {
+        val cur = _activeMockSession.value ?: return
+        val elapsed = refreshMockElapsedNow(cur)
+        if (cur.mode == MockRunModes.EXAM && elapsed >= cur.durationSec) {
+            submitActiveMockTest(autoSubmittedByTimer = true)
+        } else {
+            _isMockRunnerOpen.value = true
+        }
+    }
+
+    fun minimizeActiveMockRunner() {
+        _isMockRunnerOpen.value = false
+        persistActiveMockAsync(_activeMockSession.value)
+    }
+
+    fun discardActiveMockWithConfirm() {
+        val cur = _activeMockSession.value ?: return
+        showConfirm(
+            title = "Discard In-Progress Mock?",
+            message = "Discard unfinished attempt for \"${cur.titleSnapshot}\" (${cur.answeredCount}/${cur.questionsSnapshot.size} answered)?",
+            confirmLabel = "Discard",
+            isDestructive = true
+        ) {
+            _isMockRunnerOpen.value = false
+            _activeMockSession.value = null
+            _liveMockElapsedSeconds.value = 0L
+            _practiceMistakeSavedQIds.value = emptySet()
+            viewModelScope.launch {
+                mockPersistMutex.withLock {
+                    prefs.setActiveMockSession(null)
+                }
+            }
+        }
+    }
+
+    fun selectMockQuestionIndex(index: Int) {
+        val cur = _activeMockSession.value ?: return
+        if (cur.questionsSnapshot.isEmpty()) return
+        val nextIdx = index.coerceIn(0, cur.questionsSnapshot.lastIndex)
+        if (nextIdx == cur.currentIndex) return
+        val updated = cur.copy(currentIndex = nextIdx)
+        _activeMockSession.value = updated
+        persistActiveMockAsync(updated)
+    }
+
+    private inline fun mutateQuestionResponse(
+        questionId: String,
+        transform: (MockQuestionResponse) -> MockQuestionResponse
+    ) {
+        val cur = _activeMockSession.value ?: return
+        val prev = cur.responses[questionId] ?: MockQuestionResponse(questionId = questionId)
+        val nextResp = transform(prev)
+        val nextMap = cur.responses.toMutableMap().apply { put(questionId, nextResp) }
+        val updated = cur.copy(responses = nextMap)
+        _activeMockSession.value = updated
+        persistActiveMockAsync(updated)
+    }
+
+    fun toggleMockOption(questionId: String, optionIndex: Int, isMulti: Boolean) {
+        mutateQuestionResponse(questionId) { prev ->
+            if (prev.practiceChecked) return@mutateQuestionResponse prev
+            val nextOpts = if (isMulti) {
+                if (optionIndex in prev.selectedOptions) {
+                    prev.selectedOptions.filterNot { it == optionIndex }
+                } else {
+                    (prev.selectedOptions + optionIndex).distinct().sorted()
+                }
+            } else {
+                if (prev.selectedOptions.size == 1 && prev.selectedOptions[0] == optionIndex) {
+                    emptyList()
+                } else {
+                    listOf(optionIndex)
+                }
+            }
+            prev.copy(selectedOptions = nextOpts)
+        }
+    }
+
+    fun updateMockNumerical(questionId: String, value: String) {
+        mutateQuestionResponse(questionId) { prev ->
+            if (prev.practiceChecked) return@mutateQuestionResponse prev
+            prev.copy(numericalInput = value)
+        }
+    }
+
+    fun clearMockResponse(questionId: String) {
+        mutateQuestionResponse(questionId) { prev ->
+            if (prev.practiceChecked) return@mutateQuestionResponse prev
+            prev.copy(selectedOptions = emptyList(), numericalInput = "")
+        }
+    }
+
+    fun toggleMockMarkReview(questionId: String) {
+        mutateQuestionResponse(questionId) { prev ->
+            prev.copy(markedForReview = !prev.markedForReview)
+        }
+    }
+
+    fun checkMockPracticeAnswer(questionId: String) {
+        mutateQuestionResponse(questionId) { prev ->
+            prev.copy(practiceChecked = true)
+        }
+    }
+
+    fun togglePausePracticeMock() {
+        val cur = _activeMockSession.value ?: return
+        if (cur.mode == MockRunModes.EXAM) return
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootId = StudyTimerForegroundService.currentBootId(app)
+        val updated = if (cur.isPaused) {
+            cur.copy(
+                isPaused = false,
+                lastResumeWallMs = nowWall,
+                lastResumeElapsedRealtimeMs = nowElapsed,
+                bootId = bootId
+            )
+        } else {
+            val elapsed = cur.computeElapsedSeconds(nowWall, nowElapsed, bootId)
+            cur.copy(isPaused = true, accumulatedSeconds = elapsed)
+        }
+        _activeMockSession.value = updated
+        refreshMockElapsedNow(updated)
+        persistActiveMockAsync(updated)
+    }
+
+    fun savePracticeQuestionToMistakes(
+        questionIndex1Based: Int,
+        question: MockQuestion,
+        eval: MockTestEngine.QuestionEvaluation
+    ) {
+        val cur = _activeMockSession.value ?: return
+        if (question.id in _practiceMistakeSavedQIds.value) return
+        _practiceMistakeSavedQIds.value = _practiceMistakeSavedQIds.value + question.id
+        val todayStr = NormalizationEngine.formatLocalDate(_realToday.value)
+        viewModelScope.launch {
+            repository.syncMockQuestionToMistake(
+                attemptId = null,
+                testTitle = cur.titleSnapshot,
+                fallbackSubject = cur.subjectSnapshot,
+                dateStr = todayStr,
+                questionIndex1Based = questionIndex1Based,
+                question = question,
+                evaluation = eval
+            )
+        }
+    }
+
+    fun submitActiveMockTest(autoSubmittedByTimer: Boolean = false) {
+        viewModelScope.launch {
+            mockSubmitMutex.withLock {
+                val cur = _activeMockSession.value ?: return@withLock
+                val nowWall = System.currentTimeMillis()
+                val elapsed = cur.computeElapsedSeconds(
+                    nowWallMs = nowWall,
+                    nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                    currentBootId = StudyTimerForegroundService.currentBootId(app)
+                )
+                val finalDurationSec = if (cur.mode == MockRunModes.EXAM) {
+                    elapsed.coerceIn(1L, cur.durationSec).toInt()
+                } else {
+                    elapsed.coerceAtLeast(1L).toInt()
+                }
+                val savedPracticeMistakes = _practiceMistakeSavedQIds.value.toList()
+                val builtAttempt = MockTestEngine.buildAttemptFromSession(
+                    mockTestId = cur.mockTestId,
+                    testTitle = cur.titleSnapshot,
+                    subject = cur.subjectSnapshot,
+                    dateStr = NormalizationEngine.formatLocalDate(LocalDate.now()),
+                    timestampMs = nowWall,
+                    mode = cur.mode,
+                    defaultPosMarks = cur.defaultPositiveMarks,
+                    defaultNegMarks = cur.defaultNegativeMarks,
+                    durationTakenSec = finalDurationSec,
+                    questions = cur.questionsSnapshot,
+                    responses = cur.responses
+                ).copy(syncedMistakeQIds = savedPracticeMistakes)
+
+                _isMockRunnerOpen.value = false
+                _activeMockSession.value = null
+                _liveMockElapsedSeconds.value = 0L
+                _practiceMistakeSavedQIds.value = emptySet()
+                mockPersistMutex.withLock {
+                    prefs.setActiveMockSession(null)
+                }
+
+                repository.saveOrUpdateMockAttempt(builtAttempt)
+                _viewingMockAttemptTarget.value = builtAttempt
+                if (autoSubmittedByTimer) {
+                    showAlert(
+                        "Time's Up — Test Submitted",
+                        "Exam countdown reached 00:00. Your saved answers have been submitted automatically."
+                    )
+                }
+            }
+        }
+    }
+
+    fun openMockAttemptResult(attempt: MockTestAttempt) {
+        _viewingMockAttemptTarget.value = attempt
+    }
+
+    fun closeMockAttemptResult() {
+        _viewingMockAttemptTarget.value = null
+    }
+
+    fun syncMockAttemptToTests(attempt: MockTestAttempt) {
+        viewModelScope.launch {
+            val updated = repository.syncMockAttemptToTestRecord(attempt.id, _realToday.value)
+            if (updated != null) {
+                _viewingMockAttemptTarget.value = updated
+            }
+        }
+    }
+
+    fun addAttemptQuestionToMistakes(
+        attempt: MockTestAttempt,
+        questionIndex1Based: Int,
+        question: MockQuestion,
+        eval: MockTestEngine.QuestionEvaluation
+    ) {
+        viewModelScope.launch {
+            val updated = repository.syncMockQuestionToMistake(
+                attemptId = attempt.id,
+                testTitle = attempt.testTitle,
+                fallbackSubject = attempt.subject,
+                dateStr = attempt.date,
+                questionIndex1Based = questionIndex1Based,
+                question = question,
+                evaluation = eval
+            )
+            if (updated != null && _viewingMockAttemptTarget.value?.id == updated.id) {
+                _viewingMockAttemptTarget.value = updated
+            }
+        }
+    }
+
+    fun retakeFromAttempt(attempt: MockTestAttempt) {
+        val libraryTest = appState.value.mockTests.firstOrNull { it.id == attempt.mockTestId }
+        val targetTest = libraryTest ?: MockTest(
+            id = attempt.mockTestId,
+            title = attempt.testTitle,
+            subject = attempt.subject,
+            category = NormalizationEngine.inferSubjectCategory(attempt.subject, appState.value),
+            createdDate = attempt.date,
+            durationMin = (attempt.questionsSnapshot.size * 2).coerceIn(10, 180),
+            positiveMarks = attempt.defaultPositiveMarks,
+            negativeMarks = attempt.defaultNegativeMarks,
+            questions = attempt.questionsSnapshot
+        )
+        _viewingMockAttemptTarget.value = null
+        _mockStartSheet.value = MockStartSheetState(targetTest, attempt.mode)
+    }
+
+    fun retryMissedQuestionsFromAttempt(attempt: MockTestAttempt, missedQuestions: List<MockQuestion>) {
+        if (missedQuestions.isEmpty()) return
+        val baseTest = appState.value.mockTests.firstOrNull { it.id == attempt.mockTestId } ?: MockTest(
+            id = attempt.mockTestId,
+            title = attempt.testTitle,
+            subject = attempt.subject,
+            category = NormalizationEngine.inferSubjectCategory(attempt.subject, appState.value),
+            createdDate = attempt.date,
+            durationMin = (missedQuestions.size * 2).coerceIn(5, 120),
+            positiveMarks = attempt.defaultPositiveMarks,
+            negativeMarks = attempt.defaultNegativeMarks,
+            questions = missedQuestions
+        )
+        launchMockSession(
+            mockTest = baseTest,
+            mode = MockRunModes.PRACTICE,
+            durationMin = (missedQuestions.size * 2).coerceIn(5, 120),
+            shuffleQuestions = false,
+            subsetQuestions = missedQuestions,
+            titleSuffix = "Missed ${missedQuestions.size} Qs"
+        )
+    }
+
+    fun deleteMockTest(mockTest: MockTest) {
+        showConfirm(
+            title = "Delete Mock Test?",
+            message = "Remove \"${mockTest.title}\" (${mockTest.questions.size} questions) from your Test Library? Past attempt records in History are preserved.",
+            confirmLabel = "Delete",
+            isDestructive = true
+        ) {
+            viewModelScope.launch {
+                if (_mockStartSheet.value?.mockTest?.id == mockTest.id) {
+                    _mockStartSheet.value = null
+                }
+                if (_activeMockSession.value?.mockTestId == mockTest.id) {
+                    _isMockRunnerOpen.value = false
+                    _activeMockSession.value = null
+                    _liveMockElapsedSeconds.value = 0L
+                }
+                repository.deleteMockTest(mockTest.id)
+            }
+        }
+    }
+
+    fun deleteMockAttempt(attempt: MockTestAttempt) {
+        showConfirm(
+            title = "Delete Attempt Record?",
+            message = "Delete attempt history for \"${attempt.testTitle}\" (${attempt.date})?",
+            confirmLabel = "Delete",
+            isDestructive = true
+        ) {
+            viewModelScope.launch {
+                if (_viewingMockAttemptTarget.value?.id == attempt.id) {
+                    _viewingMockAttemptTarget.value = null
+                }
+                repository.deleteMockAttempt(attempt.id)
+            }
         }
     }
 

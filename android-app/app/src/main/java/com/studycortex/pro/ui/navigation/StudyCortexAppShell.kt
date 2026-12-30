@@ -80,6 +80,10 @@ import com.studycortex.pro.ui.hub.HubScreen
 import com.studycortex.pro.ui.hub.MistakeBottomSheet
 import com.studycortex.pro.ui.hub.ProblemBottomSheet
 import com.studycortex.pro.ui.hub.TestBottomSheet
+import com.studycortex.pro.ui.mock.ImportMockTestSheet
+import com.studycortex.pro.ui.mock.MockTestResultOverlay
+import com.studycortex.pro.ui.mock.MockTestRunnerOverlay
+import com.studycortex.pro.ui.mock.MockTestStartSheet
 import com.studycortex.pro.ui.progress.GoalBottomSheet
 import com.studycortex.pro.ui.progress.ProgressScreen
 import com.studycortex.pro.ui.revision.RevisionEvalSheet
@@ -128,6 +132,14 @@ fun StudyCortexAppShell(
     val mistakeSheet by vm.mistakeSheet.collectAsState()
     val doubtSheet by vm.doubtSheet.collectAsState()
     val goalSheet by vm.goalSheet.collectAsState()
+    val mockHistorySubTab by vm.mockHistorySubTab.collectAsState()
+    val showImportMockSheet by vm.showImportMockSheet.collectAsState()
+    val mockStartSheet by vm.mockStartSheet.collectAsState()
+    val activeMockSession by vm.activeMockSession.collectAsState()
+    val isMockRunnerOpen by vm.isMockRunnerOpen.collectAsState()
+    val liveMockElapsed by vm.liveMockElapsedSeconds.collectAsState()
+    val practiceMistakeSavedQIds by vm.practiceMistakeSavedQIds.collectAsState()
+    val viewingMockAttempt by vm.viewingMockAttempt.collectAsState()
     val showSearchOverlay by vm.showSearchOverlay.collectAsState()
     val showSettingsSheet by vm.showSettingsSheet.collectAsState()
     val vaultMeta by vm.vaultMeta.collectAsState()
@@ -377,7 +389,19 @@ fun StudyCortexAppShell(
                     realToday = realToday,
                     subTab = hubSubTab,
                     calYearMonth = calYearMonth,
+                    activeMockSession = activeMockSession,
+                    activeMockElapsedSec = liveMockElapsed,
+                    showMockHistorySubTab = mockHistorySubTab,
                     onSelectSubTab = vm::selectHubSubTab,
+                    onSelectMockHistorySubTab = vm::selectMockHistorySubTab,
+                    onOpenImportMockSheet = vm::openImportMockSheet,
+                    onOpenMockStartSheet = vm::openMockStartSheet,
+                    onResumeActiveMock = vm::resumeActiveMock,
+                    onDiscardActiveMock = vm::discardActiveMockWithConfirm,
+                    onDeleteMockTest = vm::deleteMockTest,
+                    onViewMockAttemptResult = vm::openMockAttemptResult,
+                    onRetakeMockAttempt = vm::retakeFromAttempt,
+                    onDeleteMockAttempt = vm::deleteMockAttempt,
                     onPrevMonth = { vm.shiftCalendarMonth(-1) },
                     onNextMonth = { vm.shiftCalendarMonth(1) },
                     onJumpToday = vm::jumpCalendarToday,
@@ -488,6 +512,31 @@ fun StudyCortexAppShell(
         )
     }
 
+    if (showImportMockSheet) {
+        ImportMockTestSheet(
+            appState = appState,
+            defaultDate = realTodayStr,
+            onDismiss = vm::closeImportMockSheet,
+            onSaveMockTest = vm::saveImportedMockTest
+        )
+    }
+
+    mockStartSheet?.let { mst ->
+        MockTestStartSheet(
+            mockTest = mst.mockTest,
+            initialMode = mst.initialMode,
+            onDismiss = vm::closeMockStartSheet,
+            onLaunch = { mode, dur, shuffle ->
+                vm.launchMockSession(
+                    mockTest = mst.mockTest,
+                    mode = mode,
+                    durationMin = dur,
+                    shuffleQuestions = shuffle
+                )
+            }
+        )
+    }
+
     if (showSearchOverlay) {
         GlobalSearchOverlay(
             query = searchQuery,
@@ -555,6 +604,36 @@ fun StudyCortexAppShell(
             },
             onResetAllData = vm::resetSystemDoubleConfirmed,
             onDismiss = vm::closeSettings
+        )
+    }
+
+    viewingMockAttempt?.let { att ->
+        MockTestResultOverlay(
+            attempt = att,
+            onClose = vm::closeMockAttemptResult,
+            onSyncToTests = vm::syncMockAttemptToTests,
+            onAddQuestionToMistakes = vm::addAttemptQuestionToMistakes,
+            onRetakeFull = vm::retakeFromAttempt,
+            onRetryMissedOnly = vm::retryMissedQuestionsFromAttempt
+        )
+    }
+
+    val runningMock = activeMockSession
+    if (isMockRunnerOpen && runningMock != null) {
+        MockTestRunnerOverlay(
+            session = runningMock,
+            liveElapsedSeconds = liveMockElapsed,
+            practiceMistakeSavedQIds = practiceMistakeSavedQIds,
+            onSelectQuestionIndex = vm::selectMockQuestionIndex,
+            onToggleOption = vm::toggleMockOption,
+            onUpdateNumerical = vm::updateMockNumerical,
+            onClearResponse = vm::clearMockResponse,
+            onToggleMarkReview = vm::toggleMockMarkReview,
+            onCheckPracticeAnswer = vm::checkMockPracticeAnswer,
+            onSavePracticeMistake = vm::savePracticeQuestionToMistakes,
+            onTogglePausePractice = vm::togglePausePracticeMock,
+            onMinimizeAndKeepSaved = vm::minimizeActiveMockRunner,
+            onSubmitMockTest = { vm.submitActiveMockTest(autoSubmittedByTimer = false) }
         )
     }
 

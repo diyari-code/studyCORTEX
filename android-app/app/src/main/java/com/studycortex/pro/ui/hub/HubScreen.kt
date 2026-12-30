@@ -40,11 +40,15 @@ import com.studycortex.pro.domain.engine.ExamReadinessEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.ReportAnalyticsEngine
 import com.studycortex.pro.domain.model.AppStateSnapshot
+import com.studycortex.pro.domain.model.ActiveMockSessionState
 import com.studycortex.pro.domain.model.DoubtItem
 import com.studycortex.pro.domain.model.ExamItem
 import com.studycortex.pro.domain.model.MistakeEntry
+import com.studycortex.pro.domain.model.MockTest
+import com.studycortex.pro.domain.model.MockTestAttempt
 import com.studycortex.pro.domain.model.ProblemLog
 import com.studycortex.pro.domain.model.TestRecord
+import com.studycortex.pro.ui.mock.mockTestsTabItems
 import com.studycortex.pro.ui.state.HubSubTab
 import com.studycortex.pro.ui.theme.CortexColors
 import java.time.LocalDate
@@ -57,7 +61,19 @@ fun HubScreen(
     realToday: LocalDate,
     subTab: HubSubTab,
     calYearMonth: YearMonth,
+    activeMockSession: ActiveMockSessionState?,
+    activeMockElapsedSec: Long,
+    showMockHistorySubTab: Boolean,
     onSelectSubTab: (HubSubTab) -> Unit,
+    onSelectMockHistorySubTab: (Boolean) -> Unit,
+    onOpenImportMockSheet: () -> Unit,
+    onOpenMockStartSheet: (MockTest, String) -> Unit,
+    onResumeActiveMock: () -> Unit,
+    onDiscardActiveMock: () -> Unit,
+    onDeleteMockTest: (MockTest) -> Unit,
+    onViewMockAttemptResult: (MockTestAttempt) -> Unit,
+    onRetakeMockAttempt: (MockTestAttempt) -> Unit,
+    onDeleteMockAttempt: (MockTestAttempt) -> Unit,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onJumpToday: () -> Unit,
@@ -84,6 +100,7 @@ fun HubScreen(
 
     val tabs = listOf(
         HubSubTab.PROBLEMS to "Problems",
+        HubSubTab.MOCK_TESTS to "Mock Tests",
         HubSubTab.TESTS to "Tests / Exams",
         HubSubTab.MISTAKES to "Mistakes",
         HubSubTab.DOUBTS to "Doubts",
@@ -137,6 +154,21 @@ fun HubScreen(
                     onAdd = onAddProblem,
                     onEdit = onEditProblem,
                     onDelete = onDeleteProblem
+                )
+                HubSubTab.MOCK_TESTS -> mockTestsTabItems(
+                    appState = appState,
+                    activeMockSession = activeMockSession,
+                    activeMockElapsedSec = activeMockElapsedSec,
+                    showHistorySubTab = showMockHistorySubTab,
+                    onSelectHistorySubTab = onSelectMockHistorySubTab,
+                    onOpenImportSheet = onOpenImportMockSheet,
+                    onOpenStartSheet = onOpenMockStartSheet,
+                    onResumeActiveMock = onResumeActiveMock,
+                    onDiscardActiveMock = onDiscardActiveMock,
+                    onDeleteMockTest = onDeleteMockTest,
+                    onViewAttemptResult = onViewMockAttemptResult,
+                    onRetakeFromAttempt = onRetakeMockAttempt,
+                    onDeleteAttempt = onDeleteMockAttempt
                 )
                 HubSubTab.TESTS -> testsExamsTabItems(
                     appState = appState,

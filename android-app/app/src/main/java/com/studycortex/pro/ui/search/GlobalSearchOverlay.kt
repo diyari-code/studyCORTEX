@@ -139,6 +139,7 @@ fun GlobalSearchOverlay(
                         val style = when (item.category) {
                             ReportAnalyticsEngine.SearchCategory.EXAM -> TagStyle.DANGER
                             ReportAnalyticsEngine.SearchCategory.TEST -> TagStyle.WARNING
+                            ReportAnalyticsEngine.SearchCategory.MOCK_TEST -> TagStyle.FOUNDATION
                             ReportAnalyticsEngine.SearchCategory.REVISION -> TagStyle.WARNING
                             ReportAnalyticsEngine.SearchCategory.MISTAKE -> TagStyle.DANGER
                             ReportAnalyticsEngine.SearchCategory.DOUBT -> TagStyle.OLYMPIAD
@@ -149,7 +150,7 @@ fun GlobalSearchOverlay(
                             modifier = Modifier.clickable { onSelectResult(item) },
                             padding = PaddingValues(12.dp)
                         ) {
-                            CortexTag(item.category.name, style)
+                            CortexTag(item.category.name.replace('_', ' '), style)
                             Spacer(Modifier.height(5.dp))
                             Text(item.title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = CortexColors.Text)
                             Text(item.subtitle, fontSize = 11.5.sp, color = CortexColors.TextMuted)

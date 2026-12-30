@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.studycortex.pro.domain.model.ActiveMockSessionState
 import com.studycortex.pro.domain.model.ActiveStudySessionState
 import com.studycortex.pro.domain.model.SkippedTodayState
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ class AppPreferencesDataStore(private val context: Context) {
         val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
         val SKIPPED_TODAY_JSON = stringPreferencesKey("skipped_today_json")
         val ACTIVE_SESSION_JSON = stringPreferencesKey("active_session_json")
+        val ACTIVE_MOCK_SESSION_JSON = stringPreferencesKey("active_mock_session_json")
         val SELECTED_HOME_EXAM_ID = stringPreferencesKey("selected_home_exam_id")
         val REMINDERS_ENABLED = booleanPreferencesKey("reminders_enabled")
         val REMINDER_HOUR = intPreferencesKey("reminder_hour")
@@ -62,6 +64,12 @@ class AppPreferencesDataStore(private val context: Context) {
         val raw = prefs[Keys.ACTIVE_SESSION_JSON] ?: return@map null
         if (raw.isBlank()) return@map null
         try { json.decodeFromString(ActiveStudySessionState.serializer(), raw) } catch (_: Exception) { null }
+    }
+
+    val activeMockSessionFlow: Flow<ActiveMockSessionState?> = context.studyCortexDataStore.data.map { prefs ->
+        val raw = prefs[Keys.ACTIVE_MOCK_SESSION_JSON] ?: return@map null
+        if (raw.isBlank()) return@map null
+        try { json.decodeFromString(ActiveMockSessionState.serializer(), raw) } catch (_: Exception) { null }
     }
 
     val selectedHomeExamIdFlow: Flow<String> = context.studyCortexDataStore.data.map { prefs ->
@@ -99,6 +107,7 @@ class AppPreferencesDataStore(private val context: Context) {
     suspend fun getDailyGoalMinutes(): Int = dailyGoalMinutesFlow.first()
     suspend fun getSkippedToday(): SkippedTodayState = skippedTodayFlow.first()
     suspend fun getActiveSession(): ActiveStudySessionState? = activeSessionFlow.first()
+    suspend fun getActiveMockSession(): ActiveMockSessionState? = activeMockSessionFlow.first()
     suspend fun getSelectedHomeExamId(): String = selectedHomeExamIdFlow.first()
     suspend fun getSafBackupFolderUri(): String? = safBackupFolderUriFlow.first()
     suspend fun getReminderPrefs(): ReminderPreferences = reminderPrefsFlow.first()
@@ -123,6 +132,13 @@ class AppPreferencesDataStore(private val context: Context) {
         context.studyCortexDataStore.edit {
             if (session == null) it.remove(Keys.ACTIVE_SESSION_JSON)
             else it[Keys.ACTIVE_SESSION_JSON] = json.encodeToString(ActiveStudySessionState.serializer(), session)
+        }
+    }
+
+    suspend fun setActiveMockSession(session: ActiveMockSessionState?) {
+        context.studyCortexDataStore.edit {
+            if (session == null) it.remove(Keys.ACTIVE_MOCK_SESSION_JSON)
+            else it[Keys.ACTIVE_MOCK_SESSION_JSON] = json.encodeToString(ActiveMockSessionState.serializer(), session)
         }
     }
 

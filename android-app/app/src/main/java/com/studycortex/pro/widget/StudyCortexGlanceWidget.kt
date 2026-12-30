@@ -31,6 +31,7 @@ import androidx.glance.unit.ColorProvider
 import com.studycortex.pro.MainActivity
 import com.studycortex.pro.R
 import com.studycortex.pro.StudyCortexApplication
+import com.studycortex.pro.data.local.MockTestDatabase
 import com.studycortex.pro.data.local.StudyCortexDatabase
 import com.studycortex.pro.data.preferences.AppPreferencesDataStore
 import com.studycortex.pro.data.repository.StudyCortexRepository
@@ -55,6 +56,7 @@ class StudyCortexGlanceWidget : GlanceAppWidget() {
             } else {
                 val repo = StudyCortexRepository(
                     database = StudyCortexDatabase.getInstance(context),
+                    mockDatabase = MockTestDatabase.getInstance(context),
                     prefs = AppPreferencesDataStore(context)
                 )
                 repo.getSnapshot()

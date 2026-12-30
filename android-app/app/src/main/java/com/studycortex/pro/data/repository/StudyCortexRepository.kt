@@ -2,12 +2,16 @@ package com.studycortex.pro.data.repository
 
 import androidx.room.withTransaction
 import com.studycortex.pro.data.backup.BackupJsonCodec
+import com.studycortex.pro.data.local.MockTestDatabase
 import com.studycortex.pro.data.local.StudyCortexDatabase
+import com.studycortex.pro.data.local.entities.MockTestAttemptEntity
+import com.studycortex.pro.data.local.entities.MockTestEntity
 import com.studycortex.pro.data.local.entities.toDomain
 import com.studycortex.pro.data.local.entities.toEntity
 import com.studycortex.pro.data.preferences.AppPreferencesDataStore
 import com.studycortex.pro.domain.engine.ExamReadinessEngine
 import com.studycortex.pro.domain.engine.MasteryEngine
+import com.studycortex.pro.domain.engine.MockTestEngine
 import com.studycortex.pro.domain.engine.NormalizationEngine
 import com.studycortex.pro.domain.engine.RevisionEngine
 import com.studycortex.pro.domain.engine.SmartPlanEngine
@@ -19,6 +23,9 @@ import com.studycortex.pro.domain.model.DoubtItem
 import com.studycortex.pro.domain.model.ExamItem
 import com.studycortex.pro.domain.model.GoalItem
 import com.studycortex.pro.domain.model.MistakeEntry
+import com.studycortex.pro.domain.model.MockQuestion
+import com.studycortex.pro.domain.model.MockTest
+import com.studycortex.pro.domain.model.MockTestAttempt
 import com.studycortex.pro.domain.model.PlannedSession
 import com.studycortex.pro.domain.model.ProblemLog
 import com.studycortex.pro.domain.model.ResetMode
@@ -34,10 +41,12 @@ import kotlin.math.round
 
 class StudyCortexRepository(
     private val database: StudyCortexDatabase,
+    private val mockDatabase: MockTestDatabase,
     private val prefs: AppPreferencesDataStore,
     private val onDataMutated: () -> Unit = {}
 ) {
     private val dao = database.dao()
+    private val mockDao = mockDatabase.mockDao()
 
     private val partA = combine(
         dao.observeSessions(),
@@ -61,10 +70,12 @@ class StudyCortexRepository(
 
     private val partC = combine(
         dao.observeGoals(),
+        mockDao.observeMockTests(),
+        mockDao.observeMockAttempts(),
         prefs.dailyGoalMinutesFlow,
         prefs.skippedTodayFlow
-    ) { goals, goalMin, skipped ->
-        PartC(goals, goalMin, skipped)
+    ) { goals, mockTests, mockAttempts, goalMin, skipped ->
+        PartC(goals, mockTests, mockAttempts, goalMin, skipped)
     }
 
     val stateFlow: Flow<AppStateSnapshot> = combine(partA, partB, partC) { a, b, c ->
@@ -81,6 +92,8 @@ class StudyCortexRepository(
             tests = b.tests.map { it.toDomain() },
             exams = b.exams.map { it.toDomain() },
             goals = c.goals.map { it.toDomain() },
+            mockTests = c.mockTests.map { it.toDomain() },
+            mockAttempts = c.mockAttempts.map { it.toDomain() },
             skippedToday = c.skippedToday
         )
     }
@@ -98,10 +111,13 @@ class StudyCortexRepository(
         tests = dao.getAllTests().map { it.toDomain() },
         exams = dao.getAllExams().map { it.toDomain() },
         goals = dao.getAllGoals().map { it.toDomain() },
+        mockTests = mockDao.getAllMockTests().map { it.toDomain() },
+        mockAttempts = mockDao.getAllMockAttempts().map { it.toDomain() },
         skippedToday = prefs.getSkippedToday()
     )
 
-    suspend fun isDatabaseEmpty(): Boolean = dao.getTotalRecordCount() == 0
+    suspend fun isDatabaseEmpty(): Boolean =
+        dao.getTotalRecordCount() == 0 && mockDao.getTotalMockRecordCount() == 0
 
     suspend fun runMidnightRolloverAndSanitize(realToday: LocalDate = LocalDate.now()): Boolean {
         val realTodayStr = NormalizationEngine.formatLocalDate(realToday)
@@ -926,6 +942,98 @@ class StudyCortexRepository(
         }
     }
 
+    suspend fun saveOrUpdateMockTest(mockTest: MockTest) {
+        val snap = getSnapshot()
+        val cleanSubj = NormalizationEngine.normalizeSubjectName(mockTest.subject, snap).ifEmpty { mockTest.subject }
+        val cleanCat = mockTest.category.ifBlank {
+            NormalizationEngine.inferSubjectCategory(cleanSubj, snap)
+        }.uppercase()
+        val cleanDate = cleanDate(mockTest.createdDate).ifEmpty { NormalizationEngine.formatLocalDate() }
+        val cleanTest = mockTest.copy(
+            title = NormalizationEngine.normalizeWhitespace(mockTest.title).ifEmpty { "Mock Test" },
+            subject = cleanSubj,
+            category = cleanCat,
+            createdDate = cleanDate,
+            durationMin = mockTest.durationMin.coerceIn(1, 360),
+            positiveMarks = mockTest.positiveMarks.coerceAtLeast(0.0),
+            negativeMarks = kotlin.math.abs(mockTest.negativeMarks)
+        )
+        mockDao.upsertMockTest(cleanTest.toEntity())
+        onDataMutated()
+    }
+
+    suspend fun deleteMockTest(mockTestId: String) {
+        mockDao.deleteMockTestById(mockTestId)
+        val activeMock = prefs.getActiveMockSession()
+        if (activeMock != null && activeMock.mockTestId == mockTestId) {
+            prefs.setActiveMockSession(null)
+        }
+        onDataMutated()
+    }
+
+    suspend fun saveOrUpdateMockAttempt(attempt: MockTestAttempt) {
+        mockDao.upsertMockAttempt(attempt.toEntity())
+        onDataMutated()
+    }
+
+    suspend fun deleteMockAttempt(attemptId: String) {
+        mockDao.deleteMockAttemptById(attemptId)
+        onDataMutated()
+    }
+
+    suspend fun syncMockAttemptToTestRecord(attemptId: String, today: LocalDate = LocalDate.now()): MockTestAttempt? {
+        val existing = mockDao.getMockAttemptById(attemptId)?.toDomain() ?: return null
+        if (existing.syncedToTests) return existing
+
+        val record = TestRecord(
+            id = NormalizationEngine.generateId("t"),
+            name = existing.testTitle,
+            subject = existing.subject,
+            date = cleanDate(existing.date).ifEmpty { NormalizationEngine.formatLocalDate(today) },
+            maxMarks = existing.maxMarks.coerceAtLeast(1.0),
+            marksObtained = existing.marksObtained,
+            qAttempted = existing.attemptedCount,
+            qCorrect = existing.correctCount,
+            weakTopics = existing.weakTopics.joinToString(", ")
+        )
+        saveOrUpdateTest(record = record, today = today)
+        val updatedAttempt = existing.copy(syncedToTests = true)
+        mockDao.upsertMockAttempt(updatedAttempt.toEntity())
+        onDataMutated()
+        return updatedAttempt
+    }
+
+    suspend fun syncMockQuestionToMistake(
+        attemptId: String?,
+        testTitle: String,
+        fallbackSubject: String,
+        dateStr: String,
+        questionIndex1Based: Int,
+        question: MockQuestion,
+        evaluation: MockTestEngine.QuestionEvaluation
+    ): MockTestAttempt? {
+        val existingAttempt = attemptId?.let { mockDao.getMockAttemptById(it)?.toDomain() }
+        if (existingAttempt != null && question.id in existingAttempt.syncedMistakeQIds) {
+            return existingAttempt
+        }
+        val entry = MockTestEngine.buildMistakeEntryFromQuestion(
+            testTitle = testTitle,
+            fallbackSubject = fallbackSubject,
+            dateStr = dateStr,
+            questionIndex1Based = questionIndex1Based,
+            question = question,
+            evaluation = evaluation
+        )
+        dao.upsertMistake(entry.toEntity())
+        val updatedAttempt = existingAttempt?.let {
+            val next = it.copy(syncedMistakeQIds = (it.syncedMistakeQIds + question.id).distinct())
+            mockDao.upsertMockAttempt(next.toEntity())
+            next
+        }
+        onDataMutated()
+        return updatedAttempt
+    }
+
     suspend fun replaceAllData(snapshot: AppStateSnapshot) {
         database.withTransaction {
             dao.clearSessions()
@@ -952,6 +1060,12 @@ class StudyCortexRepository(
             dao.insertExams(snapshot.exams.map { it.toEntity() })
             dao.insertGoals(snapshot.goals.map { it.toEntity() })
         }
+        mockDatabase.withTransaction {
+            mockDao.clearMockTests()
+            mockDao.clearMockAttempts()
+            mockDao.insertMockTests(snapshot.mockTests.map { it.toEntity() })
+            mockDao.insertMockAttempts(snapshot.mockAttempts.map { it.toEntity() })
+        }
         prefs.setDailyGoalMinutes(snapshot.settings.dailyGoalMinutes)
         prefs.setSkippedToday(snapshot.skippedToday)
         onDataMutated()
@@ -970,6 +1084,7 @@ class StudyCortexRepository(
 
     suspend fun resetAllData() {
         prefs.setActiveSession(null)
+        prefs.setActiveMockSession(null)
         prefs.setSelectedHomeExamId("")
         replaceAllData(AppStateSnapshot())
     }
@@ -994,6 +1109,8 @@ class StudyCortexRepository(
 
     private data class PartC(
         val goals: List<com.studycortex.pro.data.local.entities.GoalEntity>,
+        val mockTests: List<MockTestEntity>,
+        val mockAttempts: List<MockTestAttemptEntity>,
         val dailyGoalMinutes: Int,
         val skippedToday: SkippedTodayState
     )

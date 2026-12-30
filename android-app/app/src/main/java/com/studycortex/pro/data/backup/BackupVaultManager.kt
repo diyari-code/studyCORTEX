@@ -298,7 +298,8 @@ class BackupVaultManager(
         fun countSnapshotRecords(s: AppStateSnapshot): Int {
             return s.syllabus.size + s.sessions.size + s.plannedSessions.size +
                 s.problems.size + s.revisions.size + s.mistakes.size +
-                s.doubts.size + s.backlog.size + s.tests.size + s.exams.size + s.goals.size
+                s.doubts.size + s.backlog.size + s.tests.size + s.exams.size + s.goals.size +
+                s.mockTests.size + s.mockAttempts.size
         }
     }
 }

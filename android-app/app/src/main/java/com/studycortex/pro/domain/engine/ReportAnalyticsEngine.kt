@@ -52,7 +52,7 @@ object ReportAnalyticsEngine {
     )
 
     enum class SearchCategory {
-        TOPIC, SESSION, REVISION, PROBLEM, TEST, EXAM, MISTAKE, DOUBT, GOAL
+        TOPIC, SESSION, REVISION, PROBLEM, TEST, MOCK_TEST, EXAM, MISTAKE, DOUBT, GOAL
     }
 
     data class SearchResultItem(
@@ -367,6 +367,23 @@ object ReportAnalyticsEngine {
                 it.level.lowercase(Locale.ROOT).contains(q)
         }.forEach {
             out.add(SearchResultItem(it.id, SearchCategory.GOAL, "Goal: ${it.target}", "${it.level} • ${it.current}% (${it.status})"))
+        }
+        state.mockTests.filter { mt ->
+            mt.title.lowercase(Locale.ROOT).contains(q) ||
+                mt.subject.lowercase(Locale.ROOT).contains(q) ||
+                mt.questions.any { mq ->
+                    mq.topic.lowercase(Locale.ROOT).contains(q) ||
+                        mq.question.lowercase(Locale.ROOT).contains(q)
+                }
+        }.forEach { mt ->
+            out.add(
+                SearchResultItem(
+                    id = mt.id,
+                    category = SearchCategory.MOCK_TEST,
+                    title = "Mock Test: ${mt.title}",
+                    subtitle = "${mt.subject} • ${mt.questions.size} Qs • ${mt.durationMin}m"
+                )
+            )
         }
         return out
     }
