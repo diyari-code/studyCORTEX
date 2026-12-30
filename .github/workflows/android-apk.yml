@@ -79,26 +79,25 @@ jobs:
           ASSET="StudyCORTEX-Pro-${TAG}.apk"
           cp StudyCORTEX-Pro.apk "$ASSET"
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
-          cat > "$NOTES_FILE" <<'EOF'
-          ## StudyCORTEX Pro (100% Standalone Native Android)
+          cat > "$NOTES_FILE" <<EOF
+          ## StudyCORTEX Pro ${TAG}
 
-          Built with **Kotlin 2.0.21 + Jetpack Compose Material 3 (Executive Formal Dark Theme) + Room SQLite (11 indexed tables) + Preferences DataStore + 3-Layer Offline Backup Vault + Android 14/15 `specialUse` Chronometer Study Timer + WorkManager Daily Reminders + Jetpack Glance Dark Home-Screen Widget**.
+          ### What's New & Fixed
+          - **Live CBT Mock Test Engine (HUB -> Mock Tests):** Import Gemini-generated JSON to take interactive mock tests supporting **Single Correct (SCQ)**, **Multiple Correct (MSQ — NSEJS exact & JEE partial marking)**, and **Numerical** (integer, decimal, range & fraction) questions.
+          - **Exam Mode & Practice Mode:** Full-screen timed CBT countdown with NTA Question Palette Grid & auto-submit at 00:00, plus Practice Mode with instant answer checking and step-by-step solutions — auto-saved across calls and app switches.
+          - **Strict Gemini Prompt + Forgiving JSON Importer:** Compact **Copy Prompt** button with strict syllabus & double-escaped LaTeX instructions, plus automatic raw-JSON repair for markdown fences and LaTeX backslashes.
+          - **100% Offline LaTeX Math Rendering:** Crisp offline vector rendering for inline and display equations (\`\$...\$\`, \`\$\$...\$\$\`, fractions, roots, integrals, Greek symbols & chemistry) across questions, options, and explanations.
+          - **1-Tap StudyCORTEX Sync:** Save scores directly to **HUB -> Tests & Syllabus Mastery**, add missed questions to **Mistakes**, and retry missed questions in 1 tap.
 
-          ### Highlights
-          - **100% Offline, Zero Google Sheets Dependency** — instant local SQLite storage with `Local Vault` protection.
-          - **3-Layer Backup Vault** — atomic WAL-safe OS Auto-Backup checkpoint, **7 rolling internal restore points**, optional persistable SAF Auto-Backup folder, and **Web @27-compatible `.json` Export / Share / Import (Smart Merge or Replace All)**.
-          - **Full Functional Parity with Web App @27** — Home (Exam Countdown + Multi-Exam Switcher + Live Timer + Smart Daily Plan + Daily Goal + Metrics), Study (Planned vs Actual + Session Edit/Delete + Backlog), Syllabus (Active/Completed Goals slider + `+25%` + Reopen + Concept/Problem bars), Revision (`R1 → R5` Active Recall Queue), Hub (Problems, Tests/Exams with live score preview & Exam→Test conversion, Mistakes, Doubts, Calendar, Reports w/ 4-month bar chart), and Global Instant Search.
-          - **Signed R8-Minified Release APK** — verified with Android Lint (`0 errors`) and unit tests (`30/30 passed`).
-
-          ### Easy Web → Android Data Transfer
-          1. On the Web App (@27), tap **Settings → Export Backup (.json)**.
-          2. Download and install the `.apk` attached below on your Android phone (Android 8.0+).
-          3. Open the app → tap **Local Vault / Settings → Import JSON** (*Smart Merge* or *Replace All*).
+          ### How to Update (Keep 100% of Your Data)
+          - **In-App 1-Tap Update:** Open **StudyCORTEX Pro** -> tap **Update Now** on the Home banner (or **Settings -> Check for Updates**).
+          - **Manual APK Install:** Download **${ASSET}** below and install directly over your existing app (**do NOT uninstall**).
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" --title "StudyCORTEX Pro ${TAG} — Live CBT Mock Test Engine & Offline LaTeX Math" --notes-file "$NOTES_FILE"
           else
-            gh release create "$TAG" "$ASSET" --title "StudyCORTEX Pro ${TAG} — Native Android App" --notes-file "$NOTES_FILE"
+            gh release create "$TAG" "$ASSET" --title "StudyCORTEX Pro ${TAG} — Live CBT Mock Test Engine & Offline LaTeX Math" --notes-file "$NOTES_FILE"
           fi
 
       - name: Clean up Keystore
