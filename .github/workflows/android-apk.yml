@@ -82,12 +82,11 @@ jobs:
           cat > "$NOTES_FILE" <<EOF
           ## StudyCORTEX Pro ${TAG}
 
-          ### What's New & Fixed
-          - **Live CBT Mock Test Engine (HUB -> Mock Tests):** Import Gemini-generated JSON to take interactive mock tests supporting **Single Correct (SCQ)**, **Multiple Correct (MSQ — NSEJS exact & JEE partial marking)**, and **Numerical** (integer, decimal, range & fraction) questions.
-          - **Exam Mode & Practice Mode:** Full-screen timed CBT countdown with NTA Question Palette Grid & auto-submit at 00:00, plus Practice Mode with instant answer checking and step-by-step solutions — auto-saved across calls and app switches.
-          - **Strict Gemini Prompt + Forgiving JSON Importer:** Compact **Copy Prompt** button with strict syllabus & double-escaped LaTeX instructions, plus automatic raw-JSON repair for markdown fences and LaTeX backslashes.
-          - **100% Offline LaTeX Math Rendering:** Crisp offline vector rendering for inline and display equations (\`\$...\$\`, \`\$\$...\$\$\`, fractions, roots, integrals, Greek symbols & chemistry) across questions, options, and explanations.
-          - **1-Tap StudyCORTEX Sync:** Save scores directly to **HUB -> Tests & Syllabus Mastery**, add missed questions to **Mistakes**, and retry missed questions in 1 tap.
+          ### What's New & Fixed in ${TAG}
+          - **Mock Tests Header Layout Overhaul:** Redesigned the **HUB -> Mock Tests** top section into a clean two-tier header with symmetric **Copy Prompt** and **+ Import JSON** buttons so labels never wrap or crowd on narrow screens.
+          - **Exam Countdown Pauses on Save & Exit:** Tapping **Save & Exit** mid-exam now pauses and freezes the countdown timer completely; tapping **Resume Mock** continues from the exact remaining second.
+          - **CBT Dialogs & Controls Polish:** Replaced crowded Material dialogs with clean custom **Pause & Exit** and **Submit Mock Test** cards, unified CBT header/footer button heights, and tightened inline LaTeX formula spacing (\`\$50\\text{ g}\$\`, \`\$100\\text{ mL}\$\`).
+          - **Live CBT Mock Test Engine & Offline LaTeX Math (from v1.5.0):** Interactive **SCQ**, **MSQ** (NSEJS exact & JEE partial), and **Numerical** mock tests in **Exam** & **Practice** modes with offline LaTeX rendering and 1-tap **Tests / Mistakes** sync.
 
           ### How to Update (Keep 100% of Your Data)
           - **In-App 1-Tap Update:** Open **StudyCORTEX Pro** -> tap **Update Now** on the Home banner (or **Settings -> Check for Updates**).
@@ -95,9 +94,9 @@ jobs:
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
-            gh release edit "$TAG" --title "StudyCORTEX Pro ${TAG} — Live CBT Mock Test Engine & Offline LaTeX Math" --notes-file "$NOTES_FILE"
+            gh release edit "$TAG" --title "StudyCORTEX Pro ${TAG} — Mock Test UI Alignment & Exam Timer Pause Fix" --notes-file "$NOTES_FILE"
           else
-            gh release create "$TAG" "$ASSET" --title "StudyCORTEX Pro ${TAG} — Live CBT Mock Test Engine & Offline LaTeX Math" --notes-file "$NOTES_FILE"
+            gh release create "$TAG" "$ASSET" --title "StudyCORTEX Pro ${TAG} — Mock Test UI Alignment & Exam Timer Pause Fix" --notes-file "$NOTES_FILE"
           fi
 
       - name: Clean up Keystore

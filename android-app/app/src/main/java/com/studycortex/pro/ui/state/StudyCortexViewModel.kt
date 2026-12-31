@@ -1635,17 +1635,50 @@ class StudyCortexViewModel(application: Application) : AndroidViewModel(applicat
 
     fun resumeActiveMock() {
         val cur = _activeMockSession.value ?: return
-        val elapsed = refreshMockElapsedNow(cur)
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootId = StudyTimerForegroundService.currentBootId(app)
+        val elapsed = cur.computeElapsedSeconds(nowWall, nowElapsed, bootId)
+        _liveMockElapsedSeconds.value = elapsed
         if (cur.mode == MockRunModes.EXAM && elapsed >= cur.durationSec) {
             submitActiveMockTest(autoSubmittedByTimer = true)
-        } else {
-            _isMockRunnerOpen.value = true
+            return
         }
+        val resumed = if (cur.isPaused) {
+            cur.copy(
+                isPaused = false,
+                lastResumeWallMs = nowWall,
+                lastResumeElapsedRealtimeMs = nowElapsed,
+                bootId = bootId
+            )
+        } else {
+            cur
+        }
+        _activeMockSession.value = resumed
+        _liveMockElapsedSeconds.value = elapsed
+        _isMockRunnerOpen.value = true
+        persistActiveMockAsync(resumed)
     }
 
     fun minimizeActiveMockRunner() {
-        _isMockRunnerOpen.value = false
-        persistActiveMockAsync(_activeMockSession.value)
+        val cur = _activeMockSession.value
+        if (cur != null && !cur.isPaused) {
+            val nowWall = System.currentTimeMillis()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val bootId = StudyTimerForegroundService.currentBootId(app)
+            val elapsed = cur.computeElapsedSeconds(nowWall, nowElapsed, bootId)
+            val paused = cur.copy(
+                isPaused = true,
+                accumulatedSeconds = elapsed
+            )
+            _activeMockSession.value = paused
+            _liveMockElapsedSeconds.value = elapsed
+            _isMockRunnerOpen.value = false
+            persistActiveMockAsync(paused)
+        } else {
+            _isMockRunnerOpen.value = false
+            persistActiveMockAsync(cur)
+        }
     }
 
     fun discardActiveMockWithConfirm() {

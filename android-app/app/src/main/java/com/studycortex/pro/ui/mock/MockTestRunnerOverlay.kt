@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,7 +47,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -164,7 +162,7 @@ fun MockTestRunnerOverlay(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
@@ -192,9 +190,12 @@ fun MockTestRunnerOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Q ${safeIndex + 1} of ${questions.size} • ${session.answeredCount}/${questions.size} answered",
+                                text = "Q ${safeIndex + 1} of ${questions.size} • ${session.answeredCount}/${questions.size} ans",
                                 fontSize = 10.5.sp,
-                                color = CortexColors.TextMuted
+                                color = CortexColors.TextMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -224,13 +225,14 @@ fun MockTestRunnerOverlay(
 
                         Row(
                             modifier = Modifier
+                                .height(34.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(timerBg)
                                 .border(1.dp, timerBorder, RoundedCornerShape(9.dp))
                                 .let { mod ->
                                     if (!isExamMode) mod.clickable(onClick = onTogglePausePractice) else mod
                                 }
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                .padding(horizontal = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -247,7 +249,9 @@ fun MockTestRunnerOverlay(
                                 fontFamily = MonoFontFamily,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Black,
-                                color = timerColor
+                                color = timerColor,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -277,7 +281,14 @@ fun MockTestRunnerOverlay(
                             contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
                             modifier = Modifier.height(34.dp)
                         ) {
-                            Text("Submit", color = CortexColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(
+                                "Submit",
+                                color = CortexColors.Bg,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -483,7 +494,7 @@ fun MockTestRunnerOverlay(
 
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CortexColors.Border))
 
-            // Bottom CBT Control Bar
+            // Bottom CBT Control Bar — uniform 38.dp height across all 4 actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -496,11 +507,12 @@ fun MockTestRunnerOverlay(
                 val isMarked = currentResp.markedForReview
                 Row(
                     modifier = Modifier
+                        .height(38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isMarked) ReviewPurpleBg else CortexColors.Surface2)
                         .border(1.dp, if (isMarked) ReviewPurpleBorder else CortexColors.BorderStrong, RoundedCornerShape(10.dp))
                         .clickable { onToggleMarkReview(currentQuestion.id) }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -514,7 +526,9 @@ fun MockTestRunnerOverlay(
                         text = if (isMarked) "Marked" else "Review",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isMarked) ReviewPurple else CortexColors.TextSecondary
+                        color = if (isMarked) ReviewPurple else CortexColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -523,18 +537,22 @@ fun MockTestRunnerOverlay(
                     (currentResp.selectedOptions.isNotEmpty() || currentResp.numericalInput.isNotEmpty())
                 Row(
                     modifier = Modifier
+                        .height(38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(CortexColors.Surface2)
                         .border(1.dp, CortexColors.BorderStrong, RoundedCornerShape(10.dp))
                         .let { mod -> if (canClear) mod.clickable { onClearResponse(currentQuestion.id) } else mod }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = "Clear",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (canClear) CortexColors.DangerText else CortexColors.TextLight
+                        color = if (canClear) CortexColors.DangerText else CortexColors.TextLight,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -560,7 +578,9 @@ fun MockTestRunnerOverlay(
                         "Prev",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (safeIndex > 0) CortexColors.Text else CortexColors.TextLight
+                        color = if (safeIndex > 0) CortexColors.Text else CortexColors.TextLight,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -582,7 +602,9 @@ fun MockTestRunnerOverlay(
                         text = if (isLast) "Finish" else "Next",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isLast) CortexColors.Bg else Color.White
+                        color = if (isLast) CortexColors.Bg else Color.White,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     if (!isLast) {
                         Spacer(Modifier.width(3.dp))
@@ -615,106 +637,158 @@ fun MockTestRunnerOverlay(
             )
         }
 
-        // Submit Summary Confirmation Dialog
+        // Submit Summary Confirmation Dialog (Clean single-row buttons, zero M3 button wrapping)
         if (showSubmitConfirm) {
             val answered = session.answeredCount
             val marked = session.markedCount
             val unattempted = (questions.size - answered).coerceAtLeast(0)
-            AlertDialog(
-                onDismissRequest = { showSubmitConfirm = false },
-                containerColor = CortexColors.CardBg,
-                titleContentColor = CortexColors.Text,
-                textContentColor = CortexColors.TextSecondary,
-                title = {
-                    Text("Submit Mock Test?", fontSize = 16.5.sp, fontWeight = FontWeight.ExtraBold)
-                },
-                text = {
+            Dialog(onDismissRequest = { showSubmitConfirm = false }) {
+                CortexCard(
+                    border = CortexColors.BorderStrong,
+                    cornerRadius = 16.dp,
+                    padding = PaddingValues(18.dp)
+                ) {
+                    Text("Submit Mock Test?", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Review your attempt summary before final submission:",
+                        fontSize = 12.5.sp,
+                        color = CortexColors.TextSecondary
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Review your attempt summary before final submission:", fontSize = 12.5.sp, color = CortexColors.TextSecondary)
-                        Spacer(Modifier.height(2.dp))
                         SummaryStatLine("Total Questions", "${questions.size}", CortexColors.Text)
                         SummaryStatLine("Answered", "$answered", CortexColors.SuccessText)
                         SummaryStatLine("Unattempted", "$unattempted", if (unattempted > 0) CortexColors.WarningText else CortexColors.TextMuted)
                         SummaryStatLine("Marked for Review", "$marked", ReviewPurple)
                     }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showSubmitConfirm = false
-                            onSubmitMockTest()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Success),
-                        shape = RoundedCornerShape(10.dp)
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Submit & View Score", color = CortexColors.Bg, fontWeight = FontWeight.ExtraBold)
-                    }
-                },
-                dismissButton = {
-                    OutlinedButton(
-                        onClick = { showSubmitConfirm = false },
-                        border = BorderStroke(1.dp, CortexColors.BorderStrong),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Keep Writing", color = CortexColors.TextSecondary)
+                        OutlinedButton(
+                            onClick = { showSubmitConfirm = false },
+                            border = BorderStroke(1.dp, CortexColors.BorderStrong),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(0.95f).height(42.dp)
+                        ) {
+                            Text(
+                                "Keep Writing",
+                                color = CortexColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                showSubmitConfirm = false
+                                onSubmitMockTest()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Success),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.weight(1.25f).height(42.dp)
+                        ) {
+                            Text(
+                                "Submit Test",
+                                color = CortexColors.Bg,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
-            )
+            }
         }
 
-        // Safe Exit / Auto-Save Confirmation Dialog
+        // Pause & Exit Dialog — clean aligned layout + pauses Exam countdown on Save & Exit!
         if (showExitConfirm) {
-            AlertDialog(
-                onDismissRequest = { showExitConfirm = false },
-                containerColor = CortexColors.CardBg,
-                titleContentColor = CortexColors.Text,
-                textContentColor = CortexColors.TextSecondary,
-                title = {
-                    Text("Pause & Exit Test?", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                },
-                text = {
+            Dialog(onDismissRequest = { showExitConfirm = false }) {
+                CortexCard(
+                    border = CortexColors.BorderStrong,
+                    cornerRadius = 16.dp,
+                    padding = PaddingValues(18.dp)
+                ) {
+                    Text("Pause & Exit Test?", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (isExamMode) {
-                            "Your ${session.answeredCount} answered response(s) are auto-saved. In Exam Mode, the countdown timer keeps running until you return, or you can Submit right now."
+                            "Your ${session.answeredCount} answered response(s) are auto-saved and the countdown timer (${MockTestEngine.formatDurationMmSs(remainingSec)} remaining) will stay paused until you tap Resume Mock."
                         } else {
-                            "Your Practice progress (${session.answeredCount}/${questions.size} answered) is auto-saved. You can resume anytime from HUB → Mock Tests."
+                            "Your Practice progress (${session.answeredCount}/${questions.size} answered) and timer are paused and auto-saved. You can resume anytime from HUB → Mock Tests."
                         },
                         fontSize = 12.5.sp,
-                        lineHeight = 18.sp
+                        color = CortexColors.TextSecondary,
+                        lineHeight = 18.5.sp
                     )
-                },
-                confirmButton = {
+                    Spacer(Modifier.height(16.dp))
                     Button(
                         onClick = {
                             showExitConfirm = false
                             onMinimizeAndKeepSaved()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(42.dp)
                     ) {
-                        Text("Save & Exit", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "Save & Exit (Pause Timer)",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                },
-                dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(
-                            onClick = {
-                                showExitConfirm = false
-                                showSubmitConfirm = true
-                            }
-                        ) {
-                            Text("Submit Now", color = CortexColors.SuccessText, fontWeight = FontWeight.Bold)
-                        }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
                             onClick = { showExitConfirm = false },
                             border = BorderStroke(1.dp, CortexColors.BorderStrong),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).height(40.dp)
                         ) {
-                            Text("Stay", color = CortexColors.TextSecondary)
+                            Text(
+                                "Stay in Test",
+                                color = CortexColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showExitConfirm = false
+                                showSubmitConfirm = true
+                            },
+                            border = BorderStroke(1.dp, CortexColors.SuccessBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).height(40.dp)
+                        ) {
+                            Text(
+                                "Submit Now",
+                                color = CortexColors.SuccessText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
-            )
+            }
         }
     }
 }

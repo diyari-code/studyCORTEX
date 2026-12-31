@@ -169,13 +169,13 @@ fun ImportMockTestSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Import Mock Test JSON", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
+                    Text("Import Mock Test JSON", fontSize = 16.5.sp, fontWeight = FontWeight.ExtraBold, color = CortexColors.Text)
                     Text(
-                        "Supports SCQ, MSQ (Multiple Correct), Numerical & LaTeX Math",
+                        "SCQ, MSQ, Numerical & Offline LaTeX Math",
                         fontSize = 11.5.sp,
                         color = CortexColors.TextMuted
                     )
@@ -367,11 +367,19 @@ fun ImportMockTestSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onDismiss,
-                    modifier = Modifier.weight(0.8f).height(46.dp),
+                    modifier = Modifier.weight(0.8f).height(44.dp),
                     border = BorderStroke(1.dp, CortexColors.BorderStrong),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     shape = RoundedCornerShape(11.dp)
                 ) {
-                    Text("Cancel", color = CortexColors.TextSecondary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Text(
+                        "Cancel",
+                        color = CortexColors.TextSecondary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 if (parsedTest != null) {
@@ -386,19 +394,35 @@ fun ImportMockTestSheet(
                     }
                     OutlinedButton(
                         onClick = { onSaveMockTest(buildFinalTest(), false) },
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(0.95f).height(44.dp),
                         border = BorderStroke(1.dp, CortexColors.PrimaryBorder),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         shape = RoundedCornerShape(11.dp)
                     ) {
-                        Text("Save Only", color = CortexColors.PrimaryText, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        Text(
+                            "Save Only",
+                            color = CortexColors.PrimaryText,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Button(
                         onClick = { onSaveMockTest(buildFinalTest(), true) },
-                        modifier = Modifier.weight(1.2f).height(46.dp),
+                        modifier = Modifier.weight(1.25f).height(44.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         shape = RoundedCornerShape(11.dp)
                     ) {
-                        Text("Save & Start", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        Text(
+                            "Save & Start",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

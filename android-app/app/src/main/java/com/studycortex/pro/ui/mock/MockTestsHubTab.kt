@@ -82,7 +82,8 @@ fun copyGeminiMockPromptToClipboard(context: Context): Boolean {
 @Composable
 fun CompactCopyPromptButton(
     modifier: Modifier = Modifier,
-    label: String = "Copy Prompt"
+    label: String = "Copy Prompt",
+    fillStyle: Boolean = false
 ) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
@@ -100,30 +101,34 @@ fun CompactCopyPromptButton(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
+            .let { if (fillStyle) it.height(38.dp) else it.height(34.dp) }
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(9.dp))
+            .border(1.dp, border, RoundedCornerShape(10.dp))
             .clickable {
                 if (copyGeminiMockPromptToClipboard(context)) {
                     copied = true
                 }
             }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
             contentDescription = "Copy Gemini Prompt",
             tint = fg,
-            modifier = Modifier.size(13.5.dp)
+            modifier = Modifier.size(14.dp)
         )
+        Spacer(Modifier.width(5.dp))
         Text(
-            text = if (copied) "Copied" else label,
+            text = if (copied) "Prompt Copied" else label,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Bold,
             color = fg,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -157,13 +162,14 @@ fun LazyListScope.mockTestsTabItems(
     if (activeMockSession != null) {
         item(key = "mock_active_banner") {
             val isExam = activeMockSession.mode == MockRunModes.EXAM
+            val isPaused = activeMockSession.isPaused
             val timeVal = if (isExam) {
                 (activeMockSession.durationSec - activeMockElapsedSec).coerceAtLeast(0L)
             } else {
                 activeMockElapsedSec
             }
             CortexCard(
-                border = CortexColors.PrimaryBorder,
+                border = if (isPaused) CortexColors.WarningBorder else CortexColors.PrimaryBorder,
                 bg = CortexColors.Surface2,
                 padding = PaddingValues(13.dp)
             ) {
@@ -172,19 +178,34 @@ fun LazyListScope.mockTestsTabItems(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         CortexTag(
-                            text = if (isExam) "LIVE EXAM IN PROGRESS" else "PRACTICE IN PROGRESS",
-                            style = if (isExam) TagStyle.WARNING else TagStyle.PRIMARY
+                            text = when {
+                                isExam && isPaused -> "EXAM PAUSED"
+                                isExam -> "EXAM IN PROGRESS"
+                                isPaused -> "PRACTICE PAUSED"
+                                else -> "PRACTICE IN PROGRESS"
+                            },
+                            style = if (isPaused || isExam) TagStyle.WARNING else TagStyle.PRIMARY
                         )
-                        CortexTag("${activeMockSession.answeredCount}/${activeMockSession.questionsSnapshot.size} Ans", TagStyle.SUCCESS)
+                        CortexTag(
+                            "${activeMockSession.answeredCount}/${activeMockSession.questionsSnapshot.size} Ans",
+                            TagStyle.SUCCESS
+                        )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = MockTestEngine.formatDurationMmSs(timeVal),
                         fontFamily = MonoFontFamily,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Black,
-                        color = CortexColors.PrimaryText
+                        color = if (isPaused) CortexColors.WarningText else CortexColors.PrimaryText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -195,7 +216,11 @@ fun LazyListScope.mockTestsTabItems(
                     color = CortexColors.Text
                 )
                 Text(
-                    text = "${activeMockSession.subjectSnapshot} • Auto-saved progress",
+                    text = if (isExam) {
+                        "${activeMockSession.subjectSnapshot} • Countdown paused & answers saved"
+                    } else {
+                        "${activeMockSession.subjectSnapshot} • Progress auto-saved"
+                    },
                     fontSize = 11.5.sp,
                     color = CortexColors.TextMuted
                 )
@@ -208,7 +233,14 @@ fun LazyListScope.mockTestsTabItems(
                         modifier = Modifier.weight(0.85f).height(36.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
-                        Text("Discard", color = CortexColors.DangerText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Discard",
+                            color = CortexColors.DangerText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Button(
                         onClick = onResumeActiveMock,
@@ -219,52 +251,77 @@ fun LazyListScope.mockTestsTabItems(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Resume Mock", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "Resume Mock",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
         }
     }
 
-    // Header Row with compact Copy Prompt button + Import JSON button
+    // Clean spacious Section Title + Symmetric 2-Button Action Row (never wraps or crowds!)
     item(key = "mock_hdr") {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "MOCK TESTS (${library.size})",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = CortexColors.TextMuted,
-                letterSpacing = 0.7.sp
-            )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CompactCopyPromptButton(label = "Copy Prompt")
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(CortexColors.Primary)
-                        .clickable(onClick = onOpenImportSheet)
-                        .padding(horizontal = 11.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Text(
+                    text = "MOCK TEST ENGINE",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = CortexColors.TextSecondary,
+                    letterSpacing = 0.7.sp
+                )
+                Text(
+                    text = "${library.size} saved • ${attempts.size} attempts",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CortexColors.TextMuted
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactCopyPromptButton(
+                    label = "Copy Prompt",
+                    fillStyle = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = onOpenImportSheet,
+                    colors = ButtonDefaults.buttonColors(containerColor = CortexColors.Primary),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(38.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Upload,
                         contentDescription = "Import Mock Test JSON",
                         tint = Color.White,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = "+ Import JSON",
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

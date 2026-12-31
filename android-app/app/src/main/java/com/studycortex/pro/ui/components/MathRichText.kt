@@ -97,7 +97,7 @@ private object OfflineLatexBitmapCache {
                     .textSize(safePx)
                     .color(colorArgb)
                     .background(0x00000000)
-                    .padding(2)
+                    .padding(1)
                     .build()
                 val w = drawable.intrinsicWidth.coerceIn(2, 4096)
                 val h = drawable.intrinsicHeight.coerceIn(2, 2048)
@@ -329,7 +329,7 @@ private fun ParagraphWithInlineMath(
                                 is LatexSegmentParser.InlineSegment.Math -> {
                                     if (bmp != null) {
                                         val id = "m_${inlineIdx++}"
-                                        val wSp = with(density) { (bmp.widthPx + 4).toSp() }
+                                        val wSp = with(density) { (bmp.widthPx + 1).toSp() }
                                         val hSp = with(density) { (bmp.heightPx + 2).toSp() }
                                         appendInlineContent(id, seg.latex)
                                         inlineContentMap[id] = InlineTextContent(

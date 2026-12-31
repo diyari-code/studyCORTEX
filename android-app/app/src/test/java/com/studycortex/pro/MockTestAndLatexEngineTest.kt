@@ -362,4 +362,45 @@ class MockTestAndLatexEngineTest {
         )
         assertEquals(1200L, active.computeRemainingSeconds(310_000L, 301_000L, 7))
     }
+
+    @Test
+    fun `exam mode countdown freezes on save and exit and continues accurately on resume`() {
+        val runningExam = ActiveMockSessionState(
+            sessionId = "exam_1",
+            mockTestId = "mock_1",
+            titleSnapshot = "Eduport Class 9 Chemistry",
+            subjectSnapshot = "Foundation Chemistry",
+            mode = MockRunModes.EXAM,
+            durationSec = 600L, // 10:00
+            startWallMs = 1_000_000L,
+            lastResumeWallMs = 1_000_000L,
+            lastResumeElapsedRealtimeMs = 50_000L,
+            bootId = 3,
+            accumulatedSeconds = 0L,
+            isPaused = false
+        )
+
+        // User writes for 12 seconds (09:48 remaining) and taps Save & Exit
+        val elapsedAtExit = runningExam.computeElapsedSeconds(1_012_000L, 62_000L, 3)
+        assertEquals(12L, elapsedAtExit)
+        val pausedOnExit = runningExam.copy(
+            isPaused = true,
+            accumulatedSeconds = elapsedAtExit
+        )
+        assertEquals(588L, pausedOnExit.computeRemainingSeconds(1_012_000L, 62_000L, 3))
+
+        // 30 minutes pass outside the test — countdown MUST remain frozen at 09:48 (588s)!
+        assertEquals(12L, pausedOnExit.computeElapsedSeconds(2_812_000L, 1_862_000L, 3))
+        assertEquals(588L, pausedOnExit.computeRemainingSeconds(2_812_000L, 1_862_000L, 3))
+
+        // User taps Resume Mock at t = 2_812_000L and writes for 48 more seconds -> total 60s elapsed (09:00 remaining)
+        val resumed = pausedOnExit.copy(
+            isPaused = false,
+            lastResumeWallMs = 2_812_000L,
+            lastResumeElapsedRealtimeMs = 1_862_000L,
+            bootId = 3
+        )
+        assertEquals(60L, resumed.computeElapsedSeconds(2_860_000L, 1_910_000L, 3))
+        assertEquals(540L, resumed.computeRemainingSeconds(2_860_000L, 1_910_000L, 3))
+    }
 }
